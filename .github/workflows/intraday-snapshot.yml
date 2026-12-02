@@ -1,12 +1,15 @@
 name: intraday-snapshot
 
-# Intraday snapshot A-stream: CST 09:15-15:00 every 5 min nominal, plus the
-# 15:05 close-settle run; with intraday-snapshot-b (offset +2 min) the two
-# streams interleave to an effective ~2-3 min cadence.
+# Intraday snapshot A-stream (ROUND6 six-stream stagger): this stream
+# fires at minutes ≡ 0 (mod 6); together with streams B-F (residues 1-5)
+# the six streams nominate one run per minute across CST 09:15-15:00,
+# targeting an effective ~1 min snapshot cadence. Plus the 15:05
+# close-settle run (this stream only).
 # HONEST NOTE: GitHub scheduled runs can be delayed or skipped under load;
 # the `pages` concurrency group serializes deployments (one running + one
 # pending; a newer pending run replaces the older), so the real cadence is
 # max(nominal, actual merge+build+deploy cycle ~2-4 min) and never piles up.
+# 30 s cadence is a stretch goal only and is NOT promised anywhere.
 # Night: CST 21:30-04:00 every 30 min, overseas-only mode (updates just the
 # overseas section of market.json; never touches daytime data files).
 # ANTI-OVERWRITE RULE: GitHub Pages deployment replaces the whole site.
@@ -18,10 +21,10 @@ name: intraday-snapshot
 on:
   workflow_dispatch:
   schedule:
-    # CST 09:15-09:55 = UTC 01:15-01:55
-    - cron: "15,20,25,30,35,40,45,50,55 1 * * 1-5"
-    # CST 10:00-14:55 = UTC 02:00-06:55
-    - cron: "0,5,10,15,20,25,30,35,40,45,50,55 2-6 * * 1-5"
+    # CST 09:18-09:54 = UTC 01:18-01:54 (residue 0 mod 6)
+    - cron: "18,24,30,36,42,48,54 1 * * 1-5"
+    # CST 10:00-14:54 = UTC 02:00-06:54
+    - cron: "0,6,12,18,24,30,36,42,48,54 2-6 * * 1-5"
     # CST 15:00 close tick + 15:05 settle = UTC 07:00/07:05
     - cron: "0,5 7 * * 1-5"
     # Night overseas: CST 21:30 = UTC 13:30; CST 22:00-03:30 = UTC 14:00-19:30; CST 04:00 = UTC 20:00
@@ -64,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           run_id=""; best_ts=""
-          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml lhb-evening.yml; do
+          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml intraday-snapshot-c.yml intraday-snapshot-d.yml intraday-snapshot-e.yml intraday-snapshot-f.yml lhb-evening.yml; do
             out=$(gh api "repos/${{ github.repository }}/actions/workflows/$wf/runs?status=success&per_page=3" --jq '.workflow_runs[0] | if . then "\(.created_at) \(.id)" else empty end' || true)
             [ -z "$out" ] && continue
             ts=${out% *}; id=${out#* }

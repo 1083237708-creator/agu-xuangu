@@ -1,0 +1,116 @@
+name: intraday-snapshot-e
+
+# Intraday snapshot E-stream (ROUND6 six-stream stagger): this stream
+# fires at minutes ≡ 4 (mod 6); together with the other five streams
+# (residues 0/1/2/3/5) the six streams nominate one run per minute
+# across CST 09:15-15:00, targeting an effective ~1 min cadence.
+# HONEST NOTE: GitHub scheduled runs can be delayed or skipped under load;
+# the shared `pages` concurrency group serializes deployments (one running
+# + one pending; a newer pending run replaces the older), so the real
+# cadence is max(nominal, actual merge+build+deploy cycle ~2-4 min) and
+# never piles up. 30 s is a stretch goal only, NOT promised. E-stream has
+# no night runs (A-stream covers overseas).
+# ANTI-OVERWRITE RULE: same as A-stream — base = newest successful site
+# artifact among daily-site / intraday-snapshot{,-b,-c,-d,-e,-f} /
+# lhb-evening; replace only intraday.json; verify data/*.json >= 3000.
+on:
+  workflow_dispatch:
+  schedule:
+    # CST 09:16-09:58 = UTC 01:16-01:58 (residue 4 mod 6)
+    - cron: "16,22,28,34,40,46,52,58 1 * * 1-5"
+    # CST 10:04-14:54 = UTC 02:04-06:54
+    - cron: "4,10,16,22,28,34,40,46,52,58 2-6 * * 1-5"
+    # CST 15:04 = UTC 07:04 (A-stream's 15:05 run is the final settle)
+    - cron: "4 7 * * 1-5"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests akshare
+
+      - name: Find newest successful site run (base)
+        id: base
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          run_id=""; best_ts=""
+          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml intraday-snapshot-c.yml intraday-snapshot-d.yml intraday-snapshot-e.yml intraday-snapshot-f.yml lhb-evening.yml; do
+            out=$(gh api "repos/${{ github.repository }}/actions/workflows/$wf/runs?status=success&per_page=3" --jq '.workflow_runs[0] | if . then "\(.created_at) \(.id)" else empty end' || true)
+            [ -z "$out" ] && continue
+            ts=${out% *}; id=${out#* }
+            if [ -z "$best_ts" ] || [ "$ts" \> "$best_ts" ]; then best_ts=$ts; run_id=$id; fi
+          done
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          if [ -z "$run_id" ]; then
+            echo "::notice::no successful site run yet; skip deployment"
+          else
+            echo "base run: $run_id (created $best_ts)"
+          fi
+
+      - name: Download last published full site (base)
+        if: steps.base.outputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+          run-id: ${{ steps.base.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: base-artifact
+
+      - name: Unpack base site
+        if: steps.base.outputs.run_id != ''
+        run: |
+          mkdir -p site
+          tar -xf base-artifact/artifact.tar -C site
+          echo "base files: $(find site -type f | wc -l); data files: $(ls site/data | wc -l)"
+
+      - name: Build intraday snapshot
+        if: steps.base.outputs.run_id != ''
+        run: python tools/build_intraday.py --out site
+
+      - name: Guard - refuse to deploy if data is incomplete
+        if: steps.base.outputs.run_id != ''
+        run: |
+          n=$(ls site/data/*.json | wc -l)
+          echo "pre-deploy check: site/data/*.json = $n"
+          if [ "$n" -lt 3000 ]; then
+            echo "::error::data/ has only $n files (< 3000); refuse to deploy"
+            exit 1
+          fi
+          test -s site/intraday.json
+          test -s site/index.html
+          test -s site/index.json
+
+      - name: Upload Pages artifact
+        if: steps.base.outputs.run_id != ''
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.base.outputs.run_id != ''
+        uses: actions/deploy-pages@v4

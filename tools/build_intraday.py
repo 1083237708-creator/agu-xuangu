@@ -4,8 +4,15 @@
 3126 只），本机同口径实测约 11 秒/轮。产物 intraday.json：
   generated_at 生成时间 / mode 快照类型（live 盘中 / close 收盘）
   indices      7 个指数现值与涨跌
-  breadth      {total, up, down, flat} 全市场涨跌家数
-  limit_up / limit_down  涨停/跌停家数（±9.7% 口径）
+  breadth      {total, up, down, flat, caliber, source} 全市场涨跌家数
+               （ROUND6 口径统一：沪深京三市——名单优先基底站点
+               allmarket_codes.json（含北交所，日构建发布），否则主板 ∪
+               专区名单（沪深口径）；与主板行情同一批腾讯拉取、零额外
+               请求。名单/源异常导致全市场不足 4500 只时降级为本站覆盖
+               （主板非ST）口径并如实标注，绝不混口径）
+  breadth_mainboard  主板非 ST 口径涨跌家数（对照保留）
+  limit_up / limit_down  涨停/跌停家数（主板非 ST · ±9.7% 近似口径，
+               见 limit_caliber；全市场家数见 sentiment 段东财四池）
   top_gainers  涨幅榜 Top 20 / top_losers 跌幅榜 Top 20
   top_amount   成交额榜 Top 20 / top_turnover 换手率榜 Top 20（ROUND5 起全榜 Top20）
   每条：{c 6位代码, s 带前缀代码, n 名称, p 现价, pct 涨跌幅%,
@@ -363,16 +370,66 @@ def update_overseas_only(out_dir: str) -> bool:
     return True
 
 
-def build_snapshot(prev_seal: dict | None = None) -> dict:
+def load_allmarket_symbols(out_dir: str | None) -> tuple[list[str], bool]:
+    """全市场代码表（带前缀）：优先基底站点 allmarket_codes.json
+    （日构建以新浪全市场快照枚举发布，含北交所 bj 代码），文件缺失/
+    规模不足时用 主板名单 ∪ 基底 xindex 专区名单 兜底（沪深口径）。
+    返回 (symbols, has_bj)。"""
+    if out_dir:
+        try:
+            with open(os.path.join(out_dir, "allmarket_codes.json"),
+                      encoding="utf-8") as f:
+                doc = json.load(f) or {}
+            syms = [s for s in doc.get("symbols") or []
+                    if isinstance(s, str) and len(s) == 8]
+            if len(syms) >= 4500:
+                return syms, any(s.startswith("bj") for s in syms)
+        except Exception:  # noqa: BLE001
+            pass
+    syms = [normalize(c) for c in load_codes()]
+    seen = set(syms)
+    if out_dir:
+        for e in load_zone_entries(out_dir):
+            if e["s"] not in seen:
+                seen.add(e["s"])
+                syms.append(e["s"])
+    return syms, False
+
+
+def _breadth_from_quotes(quotes: dict, symbols: list[str]) -> dict:
+    """从已拉到的腾讯行情 dict 算涨跌家数（有价且涨跌幅可得才计）。"""
+    up = down = flat = 0
+    for sym in symbols:
+        p = quotes.get(sym)
+        if not p:
+            continue
+        price, pct = _f(p[3]), _f(p[32])
+        if price is None or price <= 0 or pct is None:
+            continue
+        if pct > 0:
+            up += 1
+        elif pct < 0:
+            down += 1
+        else:
+            flat += 1
+    return {"total": up + down + flat, "up": up, "down": down, "flat": flat}
+
+
+def build_snapshot(prev_seal: dict | None = None,
+                   out_dir: str | None = None) -> dict:
     """拉全市场行情并组装快照 dict。解析数不足 MIN_COUNT 时抛 RuntimeError。
 
     prev_seal：上一快照的 seal_book（{6位代码: 封单额元}），用于算封单骤减；
     None 时 order_alerts 为空（首份快照无对比基准）。
+    out_dir：基底站点目录（读 allmarket_codes.json / xindex.json 算全
+    市场广度）；None 时广度降级为本站名单口径并标注。
     """
     codes = load_codes()
     symbols = [normalize(c) for c in codes]
     t0 = time.time()
-    quotes = fetch_quotes(symbols)
+    all_syms, has_bj = load_allmarket_symbols(out_dir)
+    extra = [s for s in all_syms if s not in set(symbols)]
+    quotes = fetch_quotes(symbols + extra) if extra else fetch_quotes(symbols)
     rows: list[dict] = []
     seal_book: dict[str, int] = {}
     seal_rows: list[dict] = []
@@ -428,6 +485,18 @@ def build_snapshot(prev_seal: dict | None = None) -> dict:
         raise RuntimeError(f"解析到 {len(rows)} 只 < {MIN_COUNT}，数据不足，放弃生成")
     up = sum(1 for r in rows if r["pct"] > 0)
     down = sum(1 for r in rows if r["pct"] < 0)
+    # —— 全市场广度（ROUND6）：与主板同一批腾讯行情零额外请求；全市场
+    #    名单不足/解析不足 4500 只时降级本站覆盖口径并如实标注。 ——
+    _fb = _breadth_from_quotes(quotes, all_syms)
+    if _fb["total"] >= 4500:
+        _fb["caliber"] = "全市场（沪深京）" if has_bj else "沪深全市场（本站名单口径）"
+        _fb["source"] = "腾讯批量行情自算"
+    else:
+        _fb = {"total": len(rows), "up": up, "down": down,
+               "flat": len(rows) - up - down,
+               "caliber": "本站覆盖（主板非ST）",
+               "source": "腾讯批量行情自算（全市场名单未取到，降级口径）"}
+    _full_breadth = _fb
 
     idx_quotes = fetch_quotes([s for s, _ in INDICES])
     indices = []
@@ -449,8 +518,13 @@ def build_snapshot(prev_seal: dict | None = None) -> dict:
         "mode": "close" if (now_cst.hour * 60 + now_cst.minute) >= 15 * 60
         else "live",
         "indices": indices,
-        "breadth": {"total": len(rows), "up": up, "down": down,
-                    "flat": len(rows) - up - down},
+        "breadth": _full_breadth,
+        "breadth_mainboard": {"total": len(rows), "up": up, "down": down,
+                              "flat": len(rows) - up - down,
+                              "caliber": "主板非ST（本站分析覆盖）"},
+        "limit_caliber": ("主板非ST口径：涨跌幅 ±9.7% 近似判定（腾讯五档"
+                          "快照）；全市场涨停/跌停家数见盘中情绪段"
+                          "（东财四池·全市场口径）"),
         "limit_up": sum(1 for r in rows if r["pct"] >= LIMIT_PCT),
         "limit_down": sum(1 for r in rows if r["pct"] <= -LIMIT_PCT),
         "top_gainers": by_pct[:20],
@@ -463,8 +537,8 @@ def build_snapshot(prev_seal: dict | None = None) -> dict:
         "seal_book": seal_book,
         "order_alerts": order_alerts,
         "sentiment": _intraday_sentiment(),
-        "news": _cls_news(30),
-        "news_jin10": _jin10_news(30),
+        "news": _cls_news(20),
+        "news_jin10": _jin10_news(20),
         "sector_funds": _sector_funds(),
         "order_book_note": ("盘口口径：腾讯五档快照（买一价/买一量）+内外盘字段；"
                             "免费源无逐笔 Level-2，封单额=买一价×买一量×100，为快照近似"),
@@ -733,7 +807,7 @@ def main() -> None:
                 prev_seal = (json.load(f) or {}).get("seal_book")
         except Exception:  # noqa: BLE001
             prev_seal = None
-    snap = build_snapshot(prev_seal=prev_seal)  # 数据不足会抛错 → 非零退出、不写文件
+    snap = build_snapshot(prev_seal=prev_seal, out_dir=args.out)  # 数据不足会抛错 → 非零退出、不写文件
     write_snapshot(snap, path)
     print(f"[done] intraday.json → {path}（封单榜 {len(snap['seal_top'])} 条，"
           f"盘口异动 {len(snap['order_alerts'])} 条）", flush=True)

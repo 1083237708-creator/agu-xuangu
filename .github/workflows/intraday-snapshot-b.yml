@@ -1,25 +1,27 @@
 name: intraday-snapshot-b
 
-# Intraday snapshot B-stream: same 09:15-15:00 CST window as
-# intraday-snapshot (A-stream) but offset by +2 minutes, so the two
-# streams interleave to an effective ~2-3 min cadence.
+# Intraday snapshot B-stream (ROUND6 six-stream stagger): this stream
+# fires at minutes ≡ 1 (mod 6); together with streams A/C/D/E/F
+# (residues 0/2/3/4/5) the six streams nominate one run per minute
+# across CST 09:15-15:00, targeting an effective ~1 min cadence.
 # HONEST NOTE: GitHub scheduled runs can be delayed or skipped under load;
 # the shared `pages` concurrency group serializes deployments (one running
 # + one pending; a newer pending run replaces the older), so the real
 # cadence is max(nominal, actual merge+build+deploy cycle ~2-4 min) and
-# never piles up. B-stream has no night runs (A-stream covers overseas).
+# never piles up. 30 s is a stretch goal only, NOT promised. B-stream has
+# no night runs (A-stream covers overseas).
 # ANTI-OVERWRITE RULE: same as A-stream — base = newest successful site
-# artifact among daily-site / intraday-snapshot / intraday-snapshot-b /
+# artifact among daily-site / intraday-snapshot{,-b,-c,-d,-e,-f} /
 # lhb-evening; replace only intraday.json; verify data/*.json >= 3000.
 on:
   workflow_dispatch:
   schedule:
-    # CST 09:17-09:57 = UTC 01:17-01:57
-    - cron: "17,22,27,32,37,42,47,52,57 1 * * 1-5"
-    # CST 10:02-14:57 = UTC 02:02-06:57
-    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 2-6 * * 1-5"
-    # CST 15:02 = UTC 07:02 (A-stream's 15:05 run is the final settle)
-    - cron: "2 7 * * 1-5"
+    # CST 09:19-09:55 = UTC 01:19-01:55 (residue 1 mod 6)
+    - cron: "19,25,31,37,43,49,55 1 * * 1-5"
+    # CST 10:01-14:55 = UTC 02:01-06:55
+    - cron: "1,7,13,19,25,31,37,43,49,55 2-6 * * 1-5"
+    # CST 15:01 = UTC 07:01 (A-stream's 15:05 run is the final settle)
+    - cron: "1 7 * * 1-5"
 
 permissions:
   contents: read
@@ -56,7 +58,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           run_id=""; best_ts=""
-          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml lhb-evening.yml; do
+          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml intraday-snapshot-c.yml intraday-snapshot-d.yml intraday-snapshot-e.yml intraday-snapshot-f.yml lhb-evening.yml; do
             out=$(gh api "repos/${{ github.repository }}/actions/workflows/$wf/runs?status=success&per_page=3" --jq '.workflow_runs[0] | if . then "\(.created_at) \(.id)" else empty end' || true)
             [ -z "$out" ] && continue
             ts=${out% *}; id=${out#* }

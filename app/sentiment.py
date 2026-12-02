@@ -9,7 +9,9 @@
   证据行同时给出主板非 ST 子集数。字段含封单资金（fund，元）、炸板次数（zbc）、
   连板数（lbc），均为真实字段而非估算。
   注意各池 sort 参数不可乱改：昨日池必须 zs:desc，否则服务端只回 tc 不回 pool。
-- 涨跌家数：腾讯批量行情对主板非 ST 全集（tools/mainboard_codes.txt）自算兜底口径。
+- 涨跌家数（ROUND6 口径统一）：全市场（沪深京）口径优先——新浪全市场
+  快照（app/market_breadth）自算；失败才降级腾讯批量行情对主板非 ST
+  全集自算，证据行与 metrics.breadth.caliber 按实际口径标注。
 
 子分阈值表（分段线性插值，x→分）：
 - 涨停强度 0-25：涨停家数 0→0, 10→3, 25→7, 40→12, 60→17, 80→21, 100→24, 130→25
@@ -132,8 +134,22 @@ def _mainboard_set() -> set[str]:
     return codes
 
 
+def _breadth_full() -> dict | None:
+    """全市场（沪深京）涨跌广度：新浪全市场快照自算（ROUND6 口径统一）。
+
+    与盘中快照广度同为全市场三市口径（来源不同：盘中走腾讯批量行情、
+    含日构建发布的全市场代码表）。失败返回 None，由 _breadth_tencent
+    的主板非 ST 口径兜底，证据行按实际口径标注、绝不混口径。"""
+    try:
+        from app.market_breadth import full_market_breadth
+
+        return full_market_breadth()
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _breadth_tencent() -> dict | None:
-    """腾讯批量行情算主板非 ST 涨跌家数（口径：主板非ST全集）。"""
+    """腾讯批量行情算主板非 ST 涨跌家数（兜底口径：主板非ST全集）。"""
     codes = sorted(_mainboard_set())
     if not codes:
         return None
@@ -169,7 +185,9 @@ def _breadth_tencent() -> dict | None:
     up = sum(1 for p in pcts if p > 0)
     down = sum(1 for p in pcts if p < 0)
     return {"total": len(pcts), "up": up, "down": down,
-            "flat": len(pcts) - up - down, "up_ratio": round(up / len(pcts) * 100, 1)}
+            "flat": len(pcts) - up - down, "up_ratio": round(up / len(pcts) * 100, 1),
+            "caliber": "主板非ST（腾讯行情自算兜底）",
+            "source": "腾讯批量行情"}
 
 
 def compute_sentiment() -> dict:
@@ -214,7 +232,7 @@ def compute_sentiment() -> dict:
         if prev_codes:
             promote = round(len(prev_codes & zt_codes) / len(prev_codes) * 100, 1)
 
-    breadth = _breadth_tencent()
+    breadth = _breadth_full() or _breadth_tencent()
     up_ratio = breadth["up_ratio"] if breadth else None
 
     def sub(val, table, full, label):
@@ -274,8 +292,9 @@ def compute_sentiment() -> dict:
     ev.append(f"昨日涨停今日平均 {prev_avg:+.2f}%，晋级率 {promote if promote is not None else '缺失'}%"
               f"（昨日池 {prev_n} 只，东财push2ex昨日涨停池）" if prev_avg is not None
               else "昨日涨停表现缺失（昨日涨停池拉取失败）")
-    ev.append(f"上涨占比 {up_ratio}%（{breadth['up']}/{breadth['total']}，腾讯行情·主板非ST口径）"
-              if breadth else "涨跌广度缺失（腾讯全市场快照失败）")
+    ev.append(f"上涨占比 {up_ratio}%（{breadth['up']}/{breadth['total']}，"
+              f"{breadth.get('caliber', '主板非ST口径')}）"
+              if breadth else "涨跌广度缺失（全市场快照与腾讯兜底均失败）")
     if missing:
         ev.append(f"缺失项按中性计分：{'、'.join(missing)}")
 
@@ -291,7 +310,7 @@ def compute_sentiment() -> dict:
                     "breadth": breadth},
         "evidence": ev,
         "generated_at": datetime.now(_TZ).strftime("%Y-%m-%d %H:%M"),
-        "source": "东财push2ex四池直连（涨停/炸板/跌停/昨日涨停，全市场口径）+ 腾讯行情广度（主板非ST）",
+        "source": "东财push2ex四池直连（涨停/炸板/跌停/昨日涨停，全市场口径）+ 广度（全市场沪深京·新浪快照优先，腾讯主板非ST兜底，证据行按实际口径标注）",
     }
 
 

@@ -18,6 +18,11 @@
   site/intraday.json        盘中页的收盘快照（mode=close；盘中由 intraday-snapshot
                             工作流单独刷新，两边部署互不冲掉对方文件）
   site/xintraday.json       非主板专区盘中页收盘快照（同上通道刷新，专区单独统计）
+  site/allmarket_codes.json 全市场（沪深京）代码表（ROUND6）：新浪全市场
+                            快照枚举，供盘中快照通道算全市场广度
+  每只股票详情另含 fund 基本面段（ROUND6）：估值（腾讯行情 PE/PB/总市值/
+  流通市值，构建主进程批量预热）+ 财务（新浪财务摘要最新报告期 ROE/
+  营收/净利润/毛利率及同比，逐股拉取、7 天缓存），缺失字段为 None
 
 多进程并行（进程数 = CPU 核数），单只失败跳过计数、不中断。
 公告走 AKShare 巨潮全市场接口（按日拉最近 5 天、按代码归组、每只留 5 条），
@@ -758,6 +763,15 @@ def _process_one(symbol: str):
             "pg": sorted(groups), "sg": sigs, "fm": formulas, "tc": tac_names,
             "k": _build_chart(data_mod, symbol),
         }
+        # —— 基本面（ROUND6）：估值读主进程预热的腾讯批量行情缓存，
+        #    财务逐股拉新浪财务摘要（7 天文件缓存）；整段失败只让该股
+        #    基本面缺失（fund=None，前端标缺失），绝不中断个股分析。
+        try:
+            from app.fundamentals import stock_fundamentals
+
+            rec["fund"] = stock_fundamentals(symbol)
+        except Exception:  # noqa: BLE001
+            rec["fund"] = None
         # —— 筹码前端重算源（ROUND5）：近 250 日 OHLC + 逐日换手率（小数），
         #    与 app.chips.chip_distribution 同一 _turnover_series 口径；前端
         #    按十字光标日期用同一换手衰减三角分布算法重算筹码峰。取不到
@@ -1063,6 +1077,20 @@ def main() -> None:
         print(f"[warn] v2 预热异常（不中断，market.json 可能缺失）：{str(e)[:120]}",
               flush=True)
 
+    # —— ROUND6 基本面估值预热：腾讯批量行情一次拉全主板（PE/PB/总市值/
+    #    流通市值），落 data 层文件缓存供 worker 只读（worker 逐股只拉
+    #    新浪财务摘要）。失败不中断：估值项前端显示「暂无数据」。
+    try:
+        from app.fundamentals import fetch_valuation_map
+
+        _vq = fetch_valuation_map(syms)
+        data_mod.json_cache_set("fund_quote_v1", _vq)
+        print(f"[info] 基本面估值预热：{len(_vq)}/{len(syms)} 只有估值字段"
+              f"（腾讯行情）", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 基本面估值预热失败（不中断）：{str(e)[:100]}",
+              flush=True)
+
     print(f"[info] 全集 {len(syms)} 只，进程数 {args.procs}，开始分析…", flush=True)
 
     search_idx: list[dict] = []
@@ -1142,6 +1170,21 @@ def main() -> None:
                 x_dir = os.path.join(args.out, "data", "x")
                 os.makedirs(x_dir, exist_ok=True)
                 x_syms = [data_mod.normalize(u["code"]) for u in universe_x]
+                # 专区基本面估值预热（与主板同等待遇）：合并进同一缓存
+                try:
+                    from app.fundamentals import fetch_valuation_map as _fvm
+
+                    _zvq = _fvm(x_syms)
+                    _oldq = data_mod.json_cache_get("fund_quote_v1",
+                                                    24 * 3600) or {}
+                    _oldq.update(_zvq)
+                    data_mod.json_cache_set("fund_quote_v1", _oldq)
+                    print(f"[info] 专区基本面估值预热：{len(_zvq)}/"
+                          f"{len(x_syms)} 只有估值字段（腾讯行情）",
+                          flush=True)
+                except Exception as e:  # noqa: BLE001
+                    print(f"[warn] 专区估值预热失败（不中断）："
+                          f"{str(e)[:100]}", flush=True)
                 t_x = time.time()
                 done_x = 0
                 with Pool(args.procs) as pool:
@@ -1614,6 +1657,39 @@ def main() -> None:
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
 
+    # —— ROUND6 全市场代码表（沪深京）：发布到站点根目录，供盘中快照
+    #    通道算全市场广度（快照工作流以已部署站点为基底，能直接读到）。
+    #    名单以新浪全市场快照枚举为准（含北交所）；枚举失败用本站主板+
+    #    专区名单兜底并如实标注（缺北交所）。快照侧另有 ≥4500 只护栏，
+    #    子集构建写出的残缺名单不会被当成全市场。
+    try:
+        _am_syms: list[str] | None = None
+        _am_src = ""
+        try:
+            import akshare as _ak_am
+
+            _spot = _ak_am.stock_zh_a_spot_sina()
+            if _spot is not None and len(_spot) >= 4500:
+                _am_syms = sorted(set(_spot["代码"].astype(str)))
+                _am_src = "新浪全市场快照枚举（含北交所）"
+        except Exception:  # noqa: BLE001
+            _am_syms = None
+        if not _am_syms:
+            _am_syms = sorted({e["s"] for e in search_idx}
+                              | {e["s"] for e in x_idx})
+            _am_src = "本站主板+专区名单（新浪枚举失败兜底，缺北交所）"
+        with open(os.path.join(args.out, "allmarket_codes.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({"generated_at": index["generated_at"],
+                       "count": len(_am_syms), "symbols": _am_syms,
+                       "source": _am_src},
+                      f, ensure_ascii=False, separators=(",", ":"))
+        print(f"[info] allmarket_codes.json：{len(_am_syms)} 只"
+              f"（{_am_src}）", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 全市场代码表失败（不中断）：{str(e)[:100]}",
+              flush=True)
+
     # —— v2 市场级文件：情绪 + 外围 + 板块资金 Top10 + 板块决策榜（站点根目录，
     #    新增文件不影响 intraday 工作流校验：其只查 data/ 数量与 index/intraday 非空）
     if v2_market:
@@ -1669,7 +1745,7 @@ def main() -> None:
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         import build_intraday as bi
 
-        snap = bi.build_snapshot()
+        snap = bi.build_snapshot(out_dir=args.out)
         snap["mode"] = "close"
         bi.write_snapshot(snap, os.path.join(args.out, "intraday.json"))
         print("[info] intraday.json 收盘快照已生成（实时行情口径）", flush=True)
@@ -1702,7 +1778,11 @@ def main() -> None:
             "breadth": {"total": len(rows),
                         "up": sum(1 for r in rows if (r["pct"] or 0) > 0),
                         "down": sum(1 for r in rows if (r["pct"] or 0) < 0),
-                        "flat": sum(1 for r in rows if (r["pct"] or 0) == 0)},
+                        "flat": sum(1 for r in rows if (r["pct"] or 0) == 0),
+                        "caliber": "本站覆盖（主板非ST，index 派生口径）",
+                        "source": "日构建 index 数据派生（实时行情未取到时的兜底）"},
+            "limit_caliber": ("主板非ST口径：涨跌幅 ±9.7% 近似判定"
+                              "（index 派生）；全市场口径见盘中快照通道"),
             "limit_up": sum(1 for r in rows if (r["pct"] or 0) >= 9.7),
             "limit_down": sum(1 for r in rows if (r["pct"] or 0) <= -9.7),
             "top_gainers": by_pct[:20], "top_losers": by_pct[-20:][::-1],

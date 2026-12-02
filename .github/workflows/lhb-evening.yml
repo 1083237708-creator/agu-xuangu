@@ -53,7 +53,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           run_id=""; best_ts=""
-          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml lhb-evening.yml; do
+          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml intraday-snapshot-c.yml intraday-snapshot-d.yml intraday-snapshot-e.yml intraday-snapshot-f.yml lhb-evening.yml; do
             out=$(gh api "repos/${{ github.repository }}/actions/workflows/$wf/runs?status=success&per_page=3" --jq '.workflow_runs[0] | if . then "\(.created_at) \(.id)" else empty end' || true)
             [ -z "$out" ] && continue
             ts=${out% *}; id=${out#* }
