@@ -33,6 +33,15 @@
   .cd{color:var(--sub); font-size:11px; margin-top:1px}
   .tag{display:inline-block; font-size:10px; padding:0 4px; border-radius:3px;
     background:#5a3b00; color:var(--gold); margin-left:5px; vertical-align:1px}
+  .bdtag{display:inline-block; font-size:10px; padding:0 4px; border-radius:3px;
+    margin-left:5px; vertical-align:1px; font-weight:700}
+  .bdtag.cyb{background:#123a5c; color:#7db8f7}
+  .bdtag.kcb{background:#3d1a5c; color:#c9a2ff}
+  .bdtag.st{background:#5c1a1a; color:#ff9d9a}
+  .xtabs{display:flex; gap:6px; margin:0 2px 8px}
+  .xtabs button{flex:1; background:var(--card); border:1px solid var(--line);
+    color:var(--sub); border-radius:8px; padding:7px 0; font-size:12px; cursor:pointer}
+  .xtabs button.on{color:var(--gold); border-color:var(--gold); font-weight:700}
   .rank{flex:0 0 auto; width:26px; text-align:center; color:var(--sub); font-weight:700; font-size:13px}
   .price{text-align:right}
   .price .p{font-size:16px; font-weight:600}
@@ -108,7 +117,7 @@
   <section class="view" id="v-lhb"><p class="muted" style="padding:16px 2px">加载龙虎榜…</p></section>
   <section class="view" id="v-search">
     <div class="searchbox"><input id="q" type="search" placeholder="输入股票名称或代码，如：茅台 / 600519" autocomplete="off"></div>
-    <div id="sres"><p class="muted">全市场主板非 ST 共 <span id="total_n"></span> 只，输入即搜，点任意一只看综合分析。</p></div>
+    <div id="sres"><p class="muted">全市场主板非 ST 共 <span id="total_n"></span> 只<span id="xtotal_n"></span>，输入即搜，点任意一只看综合分析。</p></div>
   </section>
   <section class="view" id="v-detail"></section>
   <section class="view" id="v-strat"><p class="muted" style="padding:16px 2px">加载策略库…</p></section>
@@ -148,10 +157,11 @@ function spark(cv, data, color){
   g.strokeStyle = color; g.lineWidth = 1.2; g.stroke();
 }
 
+const BDLBL = {cyb: "创业板", kcb: "科创板", st: "ST"};
 function entryCard(e, rank){
   return `<div class="card" onclick="openDetail('${e.s}')">
     ${rank != null ? `<div class="rank">${rank}</div>` : ""}
-    <div class="grow"><div class="nm">${e.n}${e.hold ? '<span class="tag">持仓</span>' : ""}${e.stg ? `<span class="stgtag">${e.stg}</span>` : ""}</div>
+    <div class="grow"><div class="nm">${e.n}${e.hold ? '<span class="tag">持仓</span>' : ""}${e.bd ? `<span class="bdtag ${e.bd}">${BDLBL[e.bd]}</span>` : ""}${e.stg ? `<span class="stgtag">${e.stg}</span>` : ""}</div>
     <div class="cd">${e.c} · 5日 <span class="${cls(e.chg5)}">${sgn(e.chg5)}</span> · 20日 <span class="${cls(e.chg20)}">${sgn(e.chg20)}</span></div></div>
     <div class="price"><div class="p">${fmt(e.p)}</div><div class="chg ${cls(e.chg)}">${sgn(e.chg)}</div></div>
     <div class="score"><div class="v" style="color:${scoreColor(e.sc)}">${e.sc}</div><div class="l">${e.lean}</div></div>
@@ -284,6 +294,35 @@ function lhbHomePanel(){
       <div class="chg" style="color:var(--sub);font-weight:400">净买额</div></div></div>`;
     }).join("");
 }
+/* ---------- 首页扩展专区（xindex.json：创业板/科创板/ST，单独成栏） ----------
+   专区数据与主板完全隔离：自己的 xindex.json + data/x/ 详情；不注册进
+   bySym/byPlain（主板分类榜/单项榜/策略库按代码查表，天然不会混入）。 */
+let XD = null, XBY = {}, XTAB = "all";
+async function loadExpansion(){
+  try {
+    const r = await fetch("xindex.json", {cache: "no-store"});
+    if (r.ok) {
+      XD = await r.json();
+      (XD.search || []).forEach(e => { XBY[e.s] = e; });
+      const xn = $("#xtotal_n");
+      if (xn) xn.textContent = `；专区（创业板/科创板/ST）另 ${XD.ok ?? (XD.search || []).length} 只`;
+      if (D) renderHome();
+    }
+  } catch (e) { /* xindex.json 缺失时专区不显示，首页照常 */ }
+}
+function setXTab(k){ XTAB = k; renderHome(); }
+function xPanel(){
+  if (!XD || !(XD.search || []).length) return "";
+  const cnt = XD.counts || {};
+  const tabs = [["all", "综合 Top50"], ["cyb", "创业板"], ["kcb", "科创板"], ["st", "ST"]];
+  const list = XTAB === "all" ? (XD.top50 || []) : ((XD.boards || {})[XTAB] || []);
+  const cards = list.map(s => XBY[s]).filter(Boolean)
+    .map((e, i) => entryCard(e, i + 1)).join("");
+  return `<h2 class="sec">创业板 · 科创板 · ST 专区</h2>
+  <p class="muted" style="margin:0 2px 6px;line-height:1.6">与主板同一套引擎全套分析（形态/技术/理论/资金/综合评分/关键位/筹码），单独成栏，不并入主板任何榜单。共 ${XD.ok ?? XD.search.length} 只（创业板 ${cnt.cyb ?? "—"} · 科创板 ${cnt.kcb ?? "—"} · ST ${cnt.st ?? "—"}），数据日期 ${escT(XD.trade_date || "")}。ST 为名称含 ST 的股票（跨板块按名称判定）；退市整理期不收录。</p>
+  <div class="xtabs">${tabs.map(([k, l]) => `<button class="${XTAB === k ? "on" : ""}" onclick="setXTab('${k}')">${l}</button>`).join("")}</div>
+  ${cards || '<p class="muted">该分类暂无数据</p>'}`;
+}
 /* ---------- 首页指数诊断卡（indices.json，超越轮） ---------- */
 let IDX = null;
 async function loadIndices(){
@@ -364,7 +403,8 @@ function changesPanel(){
 function renderHome(){
   $("#v-home").innerHTML = indicesPanel() + marketPanel() + secSigPanel() + changesPanel() + catsPanel() + boardsPanel() + lhbHomePanel() +
     `<h2 class="sec">全市场综合评分榜 Top 50</h2>` +
-    D.top100.slice(0, 50).map((s, i) => entryCard(bySym[s], i + 1)).join("");
+    D.top100.slice(0, 50).map((s, i) => entryCard(bySym[s], i + 1)).join("") +
+    xPanel();
 }
 
 /* ---------- 盘中快照 ---------- */
@@ -591,10 +631,11 @@ let searchTimer = null;
 function doSearch(){
   const q = $("#q").value.trim();
   if (!q) { $("#sres").innerHTML = '<p class="muted">输入股票名称或代码开始搜索。</p>'; return; }
-  const hits = D.search.filter(e => e.n.includes(q) || e.c.includes(q)).slice(0, 60);
+  const hits = (XD ? D.search.concat(XD.search) : D.search)
+    .filter(e => e.n.includes(q) || e.c.includes(q)).slice(0, 60);
   $("#sres").innerHTML = hits.length
     ? `<p class="muted">找到 ${hits.length} 只（最多显示 60）</p>` + hits.map(e => entryCard(e)).join("")
-    : '<p class="muted">没有匹配的股票（范围：主板非 ST）。</p>';
+    : '<p class="muted">没有匹配的股票（范围：主板非 ST + 创业板/科创板/ST 专区）。</p>';
 }
 $("#q").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
 
@@ -996,7 +1037,7 @@ async function openDetail(sym){
   cur = sym; switchView("detail");
   $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">加载分析数据…</p>';
   try {
-    const r = await fetch("data/" + sym.slice(2) + ".json");
+    const r = await fetch((XBY[sym] ? "data/x/" : "data/") + sym.slice(2) + ".json");
     curData = await r.json();
     renderDetail();
   } catch (e) {
@@ -1133,7 +1174,7 @@ function renderDetail(){
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
       <span class="nm" style="font-size:19px">${s.name}</span><span class="muted">${s.plain} · ${s.date}</span>
-      ${s.holding ? '<span class="tag">持仓</span>' : ""}</div>
+      ${s.holding ? '<span class="tag">持仓</span>' : ""}${s.board_label ? `<span class="bdtag ${s.board}">${s.board_label}</span>` : ""}</div>
     <div style="display:flex;align-items:baseline;gap:10px;margin:0 2px 10px">
       <span style="font-size:26px;font-weight:800" class="${cls(s.chg)}">${fmt(s.close)}</span>
       <span class="chg ${cls(s.chg)}" style="font-size:15px">${sgn(s.chg)}</span>
@@ -1489,9 +1530,10 @@ fetch("index.json").then(r => r.json()).then(d => {
   loadCats();
   loadBoards();
   loadLhbHome();
+  loadExpansion();
   switchView("home");
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页含分时五档（覆盖评分 Top 100 ∪ 成交额 Top 50）/ 筹码峰（日线近似口径）/ 副图自选（最多 4 框，与主图共享十字线）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 板块买卖点信号（双指标状态机 + 系统回测有效性面板，有效性不足会如实警示）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（二十二式白话卡 + 综合分构成公示）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页含分时五档（覆盖评分 Top 100 ∪ 成交额 Top 50）/ 筹码峰（日线近似口径）/ 副图自选（最多 4 框，与主图共享十字线）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 板块买卖点信号（双指标状态机 + 系统回测有效性面板，有效性不足会如实警示）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（二十二式白话卡 + 综合分构成公示）· 扩展专区：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同引擎全套分析，首页下方单独成栏，不并入主板榜单；详情在 data/x/，专区索引 xindex.json）· 仅供研究，不构成投资建议`;
 }).catch(e => { document.body.innerHTML = '<p style="padding:20px">数据加载失败：' + e + '</p>'; });
 </script>
 </body>

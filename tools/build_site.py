@@ -1,6 +1,10 @@
 """静态站生成器（全市场版）：跑 duowei-quant 引擎 → 生成静态站。
 
 范围：全部主板非 ST（tools/mainboard_codes.txt，3126 只）。
+扩展专区：创业板（300/301）/科创板（688）/ST（名称含 ST，跨板块判定），
+名单与主板同源（腾讯枚举，构建时实时生成，见 load_expansion_universe），
+走同一分析管线，产物隔离：site/data/x/<6位代码>.json + site/xindex.json
+（专区综合分 Top50 + 三类小榜 + 专区搜索索引），绝不并入主板任何榜单。
 产物：
   site/data/<6位代码>.json  每只股票一个独立文件（快照 + 130 日 K 线 +
                             综合评分/三层分/共振/形态/战法/四论/关键价位 +
@@ -73,6 +77,111 @@ def load_codes() -> list[str]:
             if len(c) == 6 and c.isdigit() and c not in codes:
                 codes.append(c)
     return codes
+
+
+# —— 扩展专区（创业板/科创板/ST）：与主板名单同一来源（腾讯枚举） ——
+# 分类：名称含 ST（跨板块按名称判定）→ st；688 → kcb（科创板）；
+# 300/301 → cyb（创业板）。名称含「退」（退市整理期）与主板名单同口径
+# 排除；已在主板池（非 ST）的代码不重复收录。专区个股走与主板完全相同
+# 的 _process_one 管线，产物写 data/x/、索引写 xindex.json，与主板隔离。
+EXP_RANGES = ((600000, 605999), (1, 3999), (688000, 688999), (300000, 301999))
+EXP_LABELS = {"cyb": "创业板", "kcb": "科创板", "st": "ST"}
+EXP_MIN_TOTAL = 1500  # 枚举总数低于此数判定抓取异常，整段跳过不用残缺名单
+EXP_NEWS_TOP_N = 50   # 专区个股新闻覆盖专区评分榜前 N 只（主板为 Top 150）
+
+
+def _exp_classify(code: str, name: str) -> str | None:
+    if "ST" in name.upper():
+        return "st"
+    if code.startswith("688"):
+        return "kcb"
+    if code.startswith(("300", "301")):
+        return "cyb"
+    return None
+
+
+def _enum_tencent_names(codes: list[str]) -> dict[str, str]:
+    """腾讯批量行情枚举 → {6 位代码: 名称}（名称非空且昨收 >0 才算存活股）。
+
+    与主板名单的生成方法一致（refresh-mainboard-codes.py，source=
+    tencent-enum）：多遍错位批次取并集。本机出口代理偶发截断 chunked
+    响应（IncompleteRead），故解析异常里的 partial 内容挽救已到达的
+    完整行，并多遍扫到一遍无新增为止（上限 5 遍），避免整批丢失。
+    名称即腾讯行情返回名，ST 判定以此为准。
+    """
+    import http.client
+    import re
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    def fetch(batch):
+        url = "https://qt.gtimg.cn/q=" + ",".join(
+            ("sh" if c.startswith("6") else "sz") + c for c in batch)
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        for _ in range(3):
+            try:
+                return urllib.request.urlopen(req, timeout=10).read().decode(
+                    "gbk", "replace")
+            except http.client.IncompleteRead as e:
+                try:
+                    return e.partial.decode("gbk", "replace")
+                except Exception:  # noqa: BLE001
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+        return ""
+
+    def sweep(seq):
+        batches = [seq[i:i + 40] for i in range(0, len(seq), 40)]
+        found: dict[str, str] = {}
+        with ThreadPoolExecutor(max_workers=12) as ex:
+            for raw in ex.map(fetch, batches):
+                for line in raw.strip().split(";"):
+                    m = re.search(r'v_(s[hz]\d{6})="([^"]*)"', line)
+                    if not m:
+                        continue
+                    f = m.group(2).split("~")
+                    if len(f) < 5 or not f[1]:
+                        continue
+                    try:
+                        prev = float(f[4])
+                    except (TypeError, ValueError):
+                        continue
+                    if prev > 0:
+                        found[m.group(1)[2:]] = f[1]
+        return found
+
+    found: dict[str, str] = {}
+    for offset in (0, 20, 10, 30, 5):
+        seq = codes[offset:] + codes[:offset] if offset else list(codes)
+        new = {c: n for c, n in sweep(seq).items() if c not in found}
+        found.update(new)
+        if not new:
+            break
+    return found
+
+
+def load_expansion_universe(main_codes: set[str],
+                            forced: list[str] | None = None) -> list[dict]:
+    """扩展专区股票池：[{code, name, cat}]（代码升序）。
+
+    forced 给定时只枚举这些代码（子集验证用）；否则枚举 EXP_RANGES
+    全部代码段（主板段只为按名称抓 ST，科创/创业段全量）。
+    """
+    if forced:
+        pool = sorted(set(forced))
+    else:
+        pool = [f"{c:06d}" for lo, hi in EXP_RANGES
+                for c in range(lo, hi + 1)]
+    names = _enum_tencent_names(pool)
+    out = []
+    for code in sorted(names):
+        if code in main_codes or "退" in names[code]:
+            continue
+        cat = _exp_classify(code, names[code])
+        if cat:
+            out.append({"code": code, "name": names[code], "cat": cat})
+    return out
 
 
 def _r2(x) -> float | None:
@@ -477,6 +586,23 @@ def _process_one(symbol: str):
         return symbol, None, str(e)[:120]
 
 
+def _search_entry(rec: dict, symbol: str) -> dict:
+    """index.json / xindex.json 的搜索索引条目（主板与专区同一口径）。"""
+    return {
+        "c": rec["plain"], "s": symbol, "n": rec["name"],
+        "p": rec["close"], "chg": rec["chg"], "vol": rec["vol"],
+        "chg5": rec["chg5"], "chg20": rec["chg20"],
+        "sc": rec["score"]["c"], "lean": rec["score"]["lean"],
+        "scp": rec["score"]["p"], "sct": rec["score"]["t"],
+        "cap3": rec["cap"].get("net3"), "csd": rec["cap"].get("sd"),
+        "turn": rec.get("turn"),
+        "hold": rec["holding"], "d": rec["date"], "fr": rec["fresh"],
+        "pg": rec["pg"], "sg": rec["sg"], "fm": rec["fm"],
+        "tc": rec["tc"], "stg": rec["stg"]["stage"],
+        "st": rec["strats"],
+    }
+
+
 def _chan_one(symbol: str):
     """worker：单只缠论精算（子进程调 chan.py），返回 (symbol, 精算 dict)。
 
@@ -652,6 +778,10 @@ def main() -> None:
     ap.add_argument("--out", default=os.path.join(ROOT, "site"))
     ap.add_argument("--limit", type=int, default=0, help="只跑前 N 只（子集验证用）")
     ap.add_argument("--procs", type=int, default=os.cpu_count() or 2)
+    ap.add_argument("--codes", default="",
+                    help="扩展专区只跑这些 6 位代码（逗号分隔，子集验证用）")
+    ap.add_argument("--no-expansion", action="store_true",
+                    help="跳过扩展专区（创业板/科创板/ST）构建")
     args = ap.parse_args()
     t0 = time.time()
 
@@ -747,19 +877,7 @@ def main() -> None:
             with open(os.path.join(data_dir, f"{rec['plain']}.json"), "w",
                       encoding="utf-8") as f:
                 json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
-            search_idx.append({
-                "c": rec["plain"], "s": symbol, "n": rec["name"],
-                "p": rec["close"], "chg": rec["chg"], "vol": rec["vol"],
-                "chg5": rec["chg5"], "chg20": rec["chg20"],
-                "sc": rec["score"]["c"], "lean": rec["score"]["lean"],
-                "scp": rec["score"]["p"], "sct": rec["score"]["t"],
-                "cap3": rec["cap"].get("net3"), "csd": rec["cap"].get("sd"),
-                "turn": rec.get("turn"),
-                "hold": rec["holding"], "d": rec["date"], "fr": rec["fresh"],
-                "pg": rec["pg"], "sg": rec["sg"], "fm": rec["fm"],
-                "tc": rec["tc"], "stg": rec["stg"]["stage"],
-                "st": rec["strats"],
-            })
+            search_idx.append(_search_entry(rec, symbol))
             for _sr in rec.get("ss") or []:
                 _st = strat_stats.setdefault(
                     _sr.get("name"), {"w5": [], "w20": [], "trig": 0})
@@ -784,18 +902,100 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"[warn] 指数 {sym} 失败跳过：{e}", flush=True)
 
+    # —— 扩展专区（创业板/科创板/ST）：与主板完全相同的 _process_one 管线
+    #    （含新鲜度守卫），产物隔离写 data/x/，索引另册 x_idx；不进主板的
+    #    search_idx/top100/categories/boards/strategies/昨日对比。公告/新闻/
+    #    龙虎榜个股回写在下面与主板合并处理（want 集合并集），整版龙虎榜
+    #    lhb.json 的主板标记仍只认主板池。整段异常不中断建站。
+    x_idx: list[dict] = []
+    x_failed: list[str] = []
+    x_elapsed = 0.0
+    if not args.no_expansion:
+        try:
+            from collections import Counter as _Counter
+
+            forced = [c.strip() for c in args.codes.split(",")
+                      if len(c.strip()) == 6 and c.strip().isdigit()] or None
+            universe_x = load_expansion_universe(set(codes), forced)
+            if args.limit and not forced:
+                universe_x = universe_x[: args.limit]
+            if forced or len(universe_x) >= EXP_MIN_TOTAL:
+                cat_of = {u["code"]: u["cat"] for u in universe_x}
+                cnt_u = _Counter(u["cat"] for u in universe_x)
+                print(f"[info] 扩展专区股票池 {len(universe_x)} 只："
+                      f"创业板 {cnt_u.get('cyb', 0)} / 科创板 "
+                      f"{cnt_u.get('kcb', 0)} / ST {cnt_u.get('st', 0)}"
+                      f"（腾讯枚举，与主板名单同源）", flush=True)
+                x_dir = os.path.join(args.out, "data", "x")
+                os.makedirs(x_dir, exist_ok=True)
+                x_syms = [data_mod.normalize(u["code"]) for u in universe_x]
+                t_x = time.time()
+                done_x = 0
+                with Pool(args.procs) as pool:
+                    for symbol, rec, err in pool.imap_unordered(
+                            _process_one, x_syms, chunksize=4):
+                        done_x += 1
+                        if rec is None:
+                            x_failed.append(symbol)
+                            print(f"[warn] 专区 {symbol} 失败跳过：{err}",
+                                  flush=True)
+                            continue
+                        cat = cat_of[rec["plain"]]
+                        rec["board"] = cat
+                        rec["board_label"] = EXP_LABELS[cat]
+                        with open(os.path.join(x_dir, f"{rec['plain']}.json"),
+                                  "w", encoding="utf-8") as f:
+                            json.dump(rec, f, ensure_ascii=False,
+                                      separators=(",", ":"))
+                        ent = _search_entry(rec, symbol)
+                        ent["bd"] = cat
+                        x_idx.append(ent)
+                        if done_x % 200 == 0:
+                            elx = time.time() - t_x
+                            print(f"[info] 专区 {done_x}/{len(x_syms)}，成功 "
+                                  f"{len(x_idx)}，失败 {len(x_failed)}，已用 "
+                                  f"{elx:.0f}s，单只均 {elx / done_x:.2f}s"
+                                  f"（墙钟）", flush=True)
+                x_elapsed = time.time() - t_x
+                print(f"[info] 专区分析完成：成功 {len(x_idx)}/{len(x_syms)}，"
+                      f"耗时 {x_elapsed:.0f}s，单只均 "
+                      f"{x_elapsed / max(len(x_syms), 1):.2f}s（{args.procs} "
+                      f"进程墙钟）", flush=True)
+            else:
+                print(f"[warn] 扩展专区枚举仅 {len(universe_x)} 只 < "
+                      f"{EXP_MIN_TOTAL}，疑似抓取异常，本次跳过专区构建",
+                      flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 扩展专区构建异常（不中断）：{str(e)[:120]}",
+                  flush=True)
+
     # —— 参考信息：公司公告（全市场）+ 个股新闻（评分榜 Top N），不计入评分 ——
     ann_map: dict[str, list[dict]] = {}
     ann_ok = False
     try:
-        ann_map, ann_ok = _fetch_announcements({e["c"] for e in search_idx})
+        ann_map, ann_ok = _fetch_announcements(
+            {e["c"] for e in search_idx} | {e["c"] for e in x_idx})
     except Exception as e:  # noqa: BLE001
         print(f"[warn] 公告步骤异常，announcements 留空：{str(e)[:120]}", flush=True)
     top_news = [e["c"] for e in
                 sorted(search_idx, key=lambda x: -x["sc"])[:NEWS_TOP_N]]
     news_map, news_secs = _fetch_news(top_news)
+    if x_idx:  # 专区新闻：专区评分榜前 EXP_NEWS_TOP_N 只，口径与主板一致
+        x_top_news = [e["c"] for e in
+                      sorted(x_idx, key=lambda x: -x["sc"])[:EXP_NEWS_TOP_N]]
+        x_news_map, x_news_secs = _fetch_news(x_top_news)
+        news_map.update(x_news_map)
+        news_secs = round(news_secs + x_news_secs, 1)
     for e in search_idx:  # 回写进每只股票的 data/<code>.json
         p = os.path.join(data_dir, f"{e['c']}.json")
+        with open(p, encoding="utf-8") as f:
+            rec = json.load(f)
+        rec["announcements"] = ann_map.get(e["c"], [])
+        rec["news"] = news_map.get(e["c"], [])
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
+    for e in x_idx:  # 专区回写进 data/x/<code>.json
+        p = os.path.join(args.out, "data", "x", f"{e['c']}.json")
         with open(p, encoding="utf-8") as f:
             rec = json.load(f)
         rec["announcements"] = ann_map.get(e["c"], [])
@@ -821,14 +1021,15 @@ def main() -> None:
         print(f"[info] lhb.json 整版榜单：日期 {lhb_board_date}，"
               f"{board.get('count', 0)} 只，source_ok={board.get('source_ok')}",
               flush=True)
-        lhb_map = fetch_lhb(universe, seat_cache=seat_cache)
+        lhb_map = fetch_lhb(universe | {e["c"] for e in x_idx},
+                            seat_cache=seat_cache)
         lhb_meta = lhb_map.pop("__meta__", {})
         lhb_ok = bool(lhb_meta.get("source_ok"))
-        for e in search_idx:
-            p = os.path.join(data_dir, f"{e['c']}.json")
+
+        def _write_lhb(p: str, code: str) -> None:
             with open(p, encoding="utf-8") as f:
                 rec = json.load(f)
-            ent = lhb_map.get(e["c"])
+            ent = lhb_map.get(code)
             if ent:
                 rec["lhb"] = {"records": ent["records"],
                               "latest_date": ent["latest_date"],
@@ -840,6 +1041,12 @@ def main() -> None:
                               (lhb_meta.get("note") or "龙虎榜数据源未取到（缺失）")}
             with open(p, "w", encoding="utf-8") as f:
                 json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
+
+        for e in search_idx:
+            _write_lhb(os.path.join(data_dir, f"{e['c']}.json"), e["c"])
+        for e in x_idx:  # 专区个股龙虎榜回写（整版 lhb.json 口径不变）
+            _write_lhb(os.path.join(args.out, "data", "x", f"{e['c']}.json"),
+                       e["c"])
         print(f"[info] 个股龙虎榜回写完成：近 5 个交易日有记录 "
               f"{lhb_meta.get('stocks', 0)} 只，source_ok={lhb_ok}", flush=True)
     except Exception as e:  # noqa: BLE001
@@ -1075,6 +1282,46 @@ def main() -> None:
                   "categories": len(categories)},
     }
 
+    # —— 扩展专区索引 xindex.json（与 index.json 隔离：专区自己的综合分
+    #    Top50 + 三类小榜 + 搜索索引；主板 index 的 top100/search/stats
+    #    口径完全不变，这里只在 index 上附加 expansion 摘要字段） ——
+    if x_idx or x_failed:
+        from collections import Counter as _Counter2
+
+        x_by_score = sorted(x_idx, key=lambda e: -e["sc"])
+        x_date_counts = _Counter2(e.get("d") for e in x_idx if e.get("d"))
+        x_counts_ok = {k: sum(1 for e in x_idx if e["bd"] == k)
+                       for k in EXP_LABELS}
+        xindex = {
+            "generated_at": index["generated_at"],
+            "trade_date": (x_date_counts.most_common(1)[0][0]
+                           if x_date_counts else ""),
+            "total": len(x_idx) + len(x_failed), "ok": len(x_idx),
+            "failed": x_failed, "counts": x_counts_ok,
+            "elapsed_s": round(x_elapsed, 1),
+            "top50": [e["s"] for e in x_by_score[:50]],
+            "boards": {k: [e["s"] for e in x_by_score if e["bd"] == k][:50]
+                       for k in EXP_LABELS},
+            "search": sorted(x_idx, key=lambda e: e["c"]),
+            "note": ("创业板（300/301 开头）· 科创板（688 开头）· ST（名称含 "
+                     "ST，跨板块按名称判定）专区：与主板同一套引擎全套分析"
+                     "（形态/技术/理论/资金/综合评分/关键位/筹码），单独成栏，"
+                     "不并入主板任何榜单、筛选与统计。名单与主板同源（腾讯"
+                     "枚举，构建时实时生成）；退市整理期（名称含「退」）"
+                     "不收录。"),
+        }
+        with open(os.path.join(args.out, "xindex.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(xindex, f, ensure_ascii=False, separators=(",", ":"))
+        index["expansion"] = {"ok": len(x_idx), "failed": len(x_failed),
+                              "counts": x_counts_ok,
+                              "trade_date": xindex["trade_date"],
+                              "elapsed_s": round(x_elapsed, 1)}
+        print(f"[info] xindex.json：专区 {len(x_idx)} 只（创业板 "
+              f"{x_counts_ok['cyb']} / 科创板 {x_counts_ok['kcb']} / ST "
+              f"{x_counts_ok['st']}），数据日期 {xindex['trade_date']}",
+              flush=True)
+
     # —— P5 昨日对比：拉线上已部署 index/categories 做基线（子集构建名单
     #    不完整会误报，故 --limit 时跳过对比、只标无基线） ——
     if not args.limit:
@@ -1205,6 +1452,13 @@ def main() -> None:
         tf_stats = bt.build_tf_for(cov, args.out)
         index["stats"]["tf_stocks"] = tf_stats["ok"]
         index["stats"]["tf_tiers"] = tf_stats["tiers"]
+        if x_idx:  # 专区分时种子：专区综合分 Top50 ∪ 专区成交额 Top50
+            x_cov = bt.coverage_symbols(
+                {"top100": [e["s"] for e in
+                            sorted(x_idx, key=lambda e: -e["sc"])[:50]]},
+                None, x_idx)
+            x_tf_stats = bt.build_tf_for(x_cov, args.out)
+            index["stats"]["tf_x_stocks"] = x_tf_stats["ok"]
         with open(os.path.join(args.out, "index.json"), "w",
                   encoding="utf-8") as f:
             json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
