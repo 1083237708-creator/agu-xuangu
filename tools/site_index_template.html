@@ -77,6 +77,9 @@
     background:#6e2b28; color:#ff9d9a; margin-left:5px; vertical-align:1px; font-weight:700}
   .dir{font-weight:700; font-size:12px}
   canvas.chart{width:100%; display:block}
+  #kcv{touch-action:pan-y}
+  .kinfo{font-size:12px; line-height:1.75; margin-bottom:6px; min-height:42px}
+  .kinfo b{font-size:13px}
   footer{color:var(--sub); font-size:11px; text-align:center; padding:14px 16px 4px; line-height:1.6}
   .muted{color:var(--sub); font-size:12px}
   .lean{font-size:13px; font-weight:700}
@@ -381,11 +384,58 @@ function doSearch(){
 }
 $("#q").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
 
-function drawKline(cv, k){
+/* ---------- K 线十字线（同花顺式触摸 scrub） ----------
+   状态 KCH 保存当前详情页图表与选中下标；setupKline(cv, k) 是唯一入口：
+   若后续给图表加周期切换/图层开关，只需对新显示序列重新调用 setupKline，
+   十字线即按新序列下标工作。抬手后十字线保留在最后一根（不消失）。 */
+const KPR = 44; /* 右侧价格轴宽度，drawKline 与下标反算共用 */
+let KCH = {cv: null, k: null, sel: -1};
+const volTxt = v => v == null ? "—" : (v >= 1e8 ? (v / 1e8).toFixed(2) + "亿手" : (v >= 1e4 ? (v / 1e4).toFixed(1) + "万手" : v + "手"));
+function kIndexAt(cv, k, clientX){
+  const n = k.c.length, r = cv.getBoundingClientRect();
+  const step = n > 1 ? (cv.clientWidth - KPR - 4) / (n - 1) : 0;
+  if (!step) return n - 1;
+  const i = Math.round((clientX - r.left - 2) / step);
+  return Math.max(0, Math.min(n - 1, i));
+}
+function kInfoHtml(k, i){
+  const chg = (i > 0 && k.c[i - 1]) ? (k.c[i] - k.c[i - 1]) / k.c[i - 1] * 100 : null;
+  const ma = a => (a && a[i] != null) ? fmt(a[i]) : "—";
+  return `<b>${k.d[i]}</b> 开 <b>${fmt(k.o[i])}</b> 高 <b class="up">${fmt(k.h[i])}</b> 低 <b class="down">${fmt(k.l[i])}</b> 收 <b class="${cls(chg)}">${fmt(k.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
+    `<span class="muted">量 ${volTxt(k.v[i])} · MA5 ${ma(k.ma5)} · MA20 ${ma(k.ma20)}</span>`;
+}
+function setupKline(cv, k){
+  KCH = {cv: cv, k: k, sel: -1};
+  const info = $("#kinfo");
+  const upd = i => {
+    KCH.sel = i;
+    drawKline(cv, k, i);
+    if (info) info.innerHTML = kInfoHtml(k, i);
+  };
+  if (info) info.innerHTML = kInfoHtml(k, k.c.length - 1);
+  drawKline(cv, k, -1);
+  let scrub = false;
+  /* 手势仲裁交给 CSS touch-action: pan-y：纵向滑动浏览器接管滚页（pointercancel
+     中止本次 scrub），横向滑动不触发滚动、pointermove 连续送达进入 scrub。 */
+  cv.addEventListener("pointerdown", e => {
+    scrub = true;
+    try { cv.setPointerCapture(e.pointerId); } catch (err) { /* jsdom/老浏览器无此API，忽略 */ }
+    upd(kIndexAt(cv, k, e.clientX));
+    if (e.cancelable) e.preventDefault();
+  });
+  cv.addEventListener("pointermove", e => {
+    if (scrub || e.pointerType === "mouse") upd(kIndexAt(cv, k, e.clientX));
+  });
+  const end = () => { scrub = false; /* 十字线保留在最后一根，不清除 */ };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
+}
+
+function drawKline(cv, k, sel){
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 240;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
   const g = cv.getContext("2d"); g.scale(dpr, dpr);
-  const n = k.c.length, padR = 44, padT = 8, volH = 34, priceH = H - volH - 18;
+  const n = k.c.length, padR = KPR, padT = 8, volH = 34, priceH = H - volH - 18;
   let mx = -1e9, mn = 1e9, vmx = 0;
   for (let i = 0; i < n; i++){ mx = Math.max(mx, k.h[i]); mn = Math.min(mn, k.l[i]); vmx = Math.max(vmx, k.v[i]); }
   const rg = (mx - mn) || 1; mn -= rg * .05; mx += rg * .05;
@@ -419,6 +469,31 @@ function drawKline(cv, k){
   });
   g.fillStyle = "#8b96a5";
   g.fillText(k.d[0], 2, H - 2); g.fillText(k.d[n - 1], W - padR - 30, H - 2);
+  /* 十字线 overlay（sel 为选中下标，-1 不画）：同 canvas 全量重绘的一部分，
+     130 根量级滑动重绘无压力，不单独分层。 */
+  if (sel != null && sel >= 0 && sel < n){
+    const x = X(sel), yc = Y(k.c[sel]);
+    g.strokeStyle = "rgba(230,234,240,.28)"; g.lineWidth = 1; g.setLineDash([]);
+    g.beginPath(); g.moveTo(x, padT - 2); g.lineTo(x, H - 14); g.stroke();
+    g.strokeStyle = "rgba(240,185,11,.75)"; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, yc); g.lineTo(W - padR, yc); g.stroke();
+    g.setLineDash([]);
+    /* 选中蜡烛描边高亮（覆盖影线全高） */
+    g.strokeStyle = "#f0b90b"; g.lineWidth = 1.2;
+    g.strokeRect(x - bw / 2 - 1.5, Y(k.h[sel]) - 1, bw + 3, Y(k.l[sel]) - Y(k.h[sel]) + 2);
+    /* 收盘价交点与右侧轴标签（带底色盖住网格数字） */
+    g.fillStyle = "#f0b90b";
+    g.beginPath(); g.arc(x, yc, 2.2, 0, 7); g.fill();
+    g.fillRect(W - padR + 1, yc - 7, padR - 2, 14);
+    g.fillStyle = "#0b0e13"; g.font = "bold 10px sans-serif";
+    g.fillText(k.c[sel].toFixed(2), W - padR + 4, yc + 3);
+    /* 底部日期标签（居中于竖线，带底色） */
+    g.font = "10px sans-serif";
+    const dt = k.d[sel], tw = g.measureText(dt).width + 6;
+    const dx = Math.max(0, Math.min(W - tw, x - tw / 2));
+    g.fillStyle = "#262e3b"; g.fillRect(dx, H - 13, tw, 12);
+    g.fillStyle = "#e6eaf0"; g.fillText(dt, dx + 3, H - 3);
+  }
 }
 
 async function openDetail(sym){
@@ -587,7 +662,10 @@ function renderDetail(){
       <div style="margin-top:8px">${bar("形态分", sc.p, "#c586ff")}${bar("技术分", sc.t, "#4f8ff7")}${bar("理论分", sc.th, "#f0b90b")}${sc.cap != null ? bar("资金分", sc.cap, "#ef5350") : ""}</div>
       <div class="muted" style="margin-top:6px">共振投票：${Object.entries(s.res.voters).map(([k, v]) => `${k}${v > 0 ? "↑" : (v < 0 ? "↓" : "→")}`).join(" · ")}</div>
     </div>
-    <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60）</h3><canvas class="chart" id="kcv"></canvas></div>
+    <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60）</h3>
+    <div class="kinfo" id="kinfo"></div>
+    <canvas class="chart" id="kcv"></canvas>
+    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div></div>
     <div class="box"><h3>关键价位</h3>
       <div class="kv"><span class="k">支撑 · ${s.lvl.sup.label}</span><span class="down val" style="font-weight:700">${fmt(s.lvl.sup.price)}</span></div>
       <div class="kv"><span class="k">压力 · ${s.lvl.res.label}</span><span class="up val" style="font-weight:700">${fmt(s.lvl.res.price)}</span></div>
@@ -610,7 +688,7 @@ function renderDetail(){
       <div class="muted" style="margin-bottom:6px">仅供参考，不计入综合评分；新闻“利好”为标题关键词标记，非内容判断。</div>
       ${refBlock}</div>
     <div class="box"><h3>指标状态</h3>${inds}</div>`;
-  const cv = $("#kcv"); if (cv && s.k) drawKline(cv, s.k);
+  const cv = $("#kcv"); if (cv && s.k) setupKline(cv, s.k);
 }
 
 function switchView(v){
