@@ -368,7 +368,49 @@ def _process_one(symbol: str):
                     "trg": (r.get("decision") or {}).get("trigger"),
                     "tier": (r.get("decision") or {}).get("position_tier"),
                     "stop": ((r.get("decision") or {}).get("stop_loss") or {}).get("price"),
-                    "flags": (r.get("decision") or {}).get("risk_flags", [])},
+                    "flags": (r.get("decision") or {}).get("risk_flags", []),
+                    "plan": (lambda pl: {"dir": pl.get("direction"),
+                                         "entry": pl.get("entry"),
+                                         "eb": pl.get("entry_basis"),
+                                         "stop": pl.get("stop_loss"),
+                                         "t1": pl.get("target1"),
+                                         "t2": pl.get("target2"),
+                                         "tb": pl.get("targets_basis"),
+                                         "pyr": pl.get("pyramid")}
+                             )((r.get("decision") or {}).get("plan") or {})},
+            "ge": (lambda g: {"ok": g.get("available", False),
+                              "dims": g.get("dims"), "counts": g.get("counts"),
+                              "sig": (g.get("signals") or [])[:8],
+                              "stats": g.get("rule_stats") or [],
+                              "conf": [{"price": cl.get("price"),
+                                        "label": (("强" if cl.get("strong") else "")
+                                                  + cl.get("side", "")) if cl.get("side") in ("支撑", "阻力")
+                                                 else "现价汇集区",
+                                        "count": cl.get("family_n"),
+                                        "sources": cl.get("sources", []),
+                                        "dist_pct": (round((cl["price"] / r["close"] - 1) * 100, 1)
+                                                     if cl.get("price") and r.get("close") else None)}
+                                       for cl in (g.get("confluence") or {}).get("clusters", [])[:8]],
+                              "tconf": [{"date": tc.get("date"), "hits": tc.get("count"),
+                                         "windows": tc.get("from", []),
+                                         "is_candidate": tc.get("candidate")}
+                                        for tc in (g.get("time_confluence") or [])],
+                              "ang": (lambda a: {"anchor_date": (a.get("anchor") or {}).get("date"),
+                                                 "anchor_type": {"H": "摆动高点", "L": "摆动低点"}.get((a.get("anchor") or {}).get("type"), ""),
+                                                 "anchor_price": (a.get("anchor") or {}).get("price"),
+                                                 "unit": a.get("unit_u"),
+                                                 "lines": [{"name": ln.get("name"),
+                                                            "price": ln.get("price"),
+                                                            "side": f"{ln.get('side', '')}·{ln.get('role', '')}"}
+                                                           for ln in a.get("lines", [])]}
+                                      )(g.get("angles") or {}),
+                              "note": g.get("note", "")}
+                   )(r.get("gann_engine") or {}),
+            "stg": {"stage": (r.get("stage") or {}).get("stage", "结构不明"),
+                    "basis": (r.get("stage") or {}).get("basis", ""),
+                    "f": (r.get("stage") or {}).get("features", {})},
+            "ss": (r.get("strategy_signals") or {}).get("strategies", []),
+            "ss_note": (r.get("strategy_signals") or {}).get("exit_rule", ""),
             "res": {"bull": r["resonance"]["bull"], "bear": r["resonance"]["bear"],
                     "neu": r["resonance"]["neutral"], "total": r["resonance"]["total"],
                     "text": r["resonance"]["text"], "voters": r["resonance"]["voters"]},
@@ -510,6 +552,63 @@ def _fetch_news(plain_codes: list[str]):
     return by_code, round(el, 1)
 
 
+PAGES_BASE = "https://1083237708-creator.github.io/duowei-quant"
+
+
+def _fetch_deployed(name: str) -> dict | None:
+    """拉当前线上已部署的 JSON 做昨日基线（P5）；失败返回 None，不报错。"""
+    import requests as _rq
+
+    try:
+        r = _rq.get(f"{PAGES_BASE}/{name}", timeout=20,
+                    headers={"User-Agent": "Mozilla/5.0"})
+        if r.status_code == 200:
+            return r.json()
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _changes_vs_baseline(new_top100: list[str], new_boards: list[dict],
+                         name_of: dict[str, str]) -> dict:
+    """综合榜 + 各分类榜与线上基线的「新入选/跌出」对比。
+
+    基线拉不到（首次部署/改名后）→ {"baseline_date": None, "note": …}。
+    new_top100 为带市场前缀的 symbol；基线 index.json 同格式。
+    """
+    base_idx = _fetch_deployed("index.json")
+    base_cat = _fetch_deployed("categories.json")
+    if not base_idx:
+        return {"baseline_date": None, "note": "暂无昨日基线"}
+    base_names = {e["s"]: e["n"] for e in base_idx.get("search", [])}
+    base_top = set(base_idx.get("top100", []))
+    new_top = set(new_top100)
+
+    def nm(sym: str) -> str:
+        return name_of.get(sym) or base_names.get(sym) or sym
+
+    out = {"baseline_date": base_idx.get("trade_date") or base_idx.get("generated_at"),
+           "top100": {
+               "new_in": [{"s": s, "n": nm(s)} for s in sorted(new_top - base_top)],
+               "out": [{"s": s, "n": nm(s)} for s in sorted(base_top - new_top)]},
+           "boards": {}}
+    if base_cat:
+        base_boards = {b["key"]: set(b.get("codes", []))
+                       for b in base_cat.get("boards", [])}
+        # 分类榜 codes 为 6 位纯代码；基线/新榜同口径直接比
+        for b in new_boards:
+            old = base_boards.get(b["key"])
+            if old is None:
+                continue
+            new_set = set(b.get("codes", []))
+            out["boards"][b["key"]] = {
+                "title": b["title"],
+                "new_n": len(new_set - old), "out_n": len(old - new_set),
+                "new_list": sorted(new_set - old)[:30],
+                "out_list": sorted(old - new_set)[:30]}
+    return out
+
+
 def _build_index(data_mod, symbol: str, name: str) -> dict | None:
     _freshness_guard(symbol, data_mod)  # 指数同样过新鲜度守卫（合成 bar 回写缓存）
     df = data_mod.get_bars(symbol, count=60)
@@ -545,7 +644,7 @@ def main() -> None:
     try:
         from app import capital as cap_mod
         from app.overseas import get_overseas
-        from app.sector import sector_decisions
+        from app.sector import sector_decisions, sector_overview
         from app.sentiment import get_sentiment
 
         t_pw = time.time()
@@ -556,6 +655,14 @@ def main() -> None:
             {"name": x["industry"], "net_yi": x["net_yi"], "chg": x["chg"],
              "leader": x["leader"]} for x in (ranking or [])[:10]]
         v2_market["sector_decisions"] = sector_decisions(top_n=8)
+        try:
+            v2_market["sector_overview"] = sector_overview()
+            print(f"[info] 行业概览完成：{v2_market['sector_overview'].get('total', 0)}"
+                  f" 个行业，Top1 "
+                  f"{(v2_market['sector_overview'].get('top10') or [{}])[0].get('industry', '—')}",
+                  flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 行业概览异常（不中断）：{str(e)[:100]}", flush=True)
         try:
             cap_mod.warm_ths_individual()  # 约 90s，仅作新浪资金流失败时的降级缓存
         except Exception:  # noqa: BLE001
@@ -590,7 +697,7 @@ def main() -> None:
                 "sc": rec["score"]["c"], "lean": rec["score"]["lean"],
                 "hold": rec["holding"], "d": rec["date"], "fr": rec["fresh"],
                 "pg": rec["pg"], "sg": rec["sg"], "fm": rec["fm"],
-                "tc": rec["tc"],
+                "tc": rec["tc"], "stg": rec["stg"]["stage"],
             })
             if done % 200 == 0:
                 el = time.time() - t0
@@ -777,6 +884,22 @@ def main() -> None:
                   "categories": len(categories)},
     }
 
+    # —— P5 昨日对比：拉线上已部署 index/categories 做基线（子集构建名单
+    #    不完整会误报，故 --limit 时跳过对比、只标无基线） ——
+    if not args.limit:
+        try:
+            name_of = {e["s"]: e["n"] for e in search_idx}
+            index["changes"] = _changes_vs_baseline(top100, categories, name_of)
+            _ch = index["changes"]
+            print(f"[info] 昨日对比：基线 {_ch.get('baseline_date')}，综合榜新入选 "
+                  f"{len((_ch.get('top100') or {}).get('new_in', []))} / 跌出 "
+                  f"{len((_ch.get('top100') or {}).get('out', []))}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 昨日对比异常（不中断）：{str(e)[:100]}", flush=True)
+            index["changes"] = {"baseline_date": None, "note": "暂无昨日基线"}
+    else:
+        index["changes"] = {"baseline_date": None, "note": "子集构建未做昨日对比"}
+
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
 
@@ -789,6 +912,13 @@ def main() -> None:
             "overseas": v2_market.get("overseas"),
             "sector_fund_top10": v2_market.get("sector_fund_top10", []),
             "sector_decisions": (v2_market.get("sector_decisions") or {}).get("sectors", []),
+            "sector_overview": (lambda ov: {"top10": ov.get("top10", []),
+                                            "avoid5": ov.get("avoid5", []),
+                                            "states": ov.get("states", {}),
+                                            "total": ov.get("total", 0),
+                                            "note": ov.get("note", ""),
+                                            "generated_at": ov.get("generated_at", "")}
+                                )(v2_market.get("sector_overview") or {}),
         }
         with open(os.path.join(args.out, "market.json"), "w", encoding="utf-8") as f:
             json.dump(market, f, ensure_ascii=False, separators=(",", ":"))

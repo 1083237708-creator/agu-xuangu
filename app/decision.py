@@ -45,6 +45,40 @@ def _atr_from_indicators(indicators: dict) -> float | None:
     return None
 
 
+def _plan(action: str, price: float, trigger_price, stop_price,
+          resistance, tier: str) -> dict:
+    """交易计划（v4 新增，对齐群友截图格式）：方向/入场参考/止损/目标1/目标2/金字塔仓位。
+
+    目标位口径：目标1 = 触发价上方最近压力位；目标2 = 目标1 上方按
+    (目标1−入场) 等距延伸；压力位不高于入场价时目标1/2 按入场价
+    +8%/+15% 兜底（targets_basis 写明）。金字塔仓位按仓位档给分批结构。
+    """
+    direction = {"买入": "做多", "持有": "持有观望", "减仓": "减仓",
+                 "回避": "回避（不入场）"}.get(action, "观望")
+    entry = trigger_price if trigger_price else price
+    if resistance and entry and resistance > entry:
+        t1 = resistance
+        t2 = round(t1 + (t1 - entry), 2)
+        t_basis = "目标1=最近压力位；目标2=等距延伸"
+    elif entry:
+        t1, t2 = round(entry * 1.08, 2), round(entry * 1.15, 2)
+        t_basis = "无高于入场价的压力位，目标1/2 按入场价 +8%/+15% 兜底"
+    else:
+        t1 = t2 = None
+        t_basis = "价格缺失，目标位未生成"
+    pyramid = {
+        "重": "金字塔：首笔 50% → 回踩确认加 30% → 突破目标1 后加 20%",
+        "中": "金字塔：首笔 40% → 回踩确认加 30% → 站稳目标1 后加 30%",
+        "轻": "金字塔：首笔 30% → 确认信号后加 30%（不追高补仓）",
+        "轻（降至）": "只减不加：反弹分批减仓，不执行金字塔加仓",
+        "无": "不建仓；出现触发条件再按轻仓金字塔执行",
+    }.get(tier, "金字塔分批，首笔不超过计划仓位一半")
+    return {"direction": direction, "entry": entry,
+            "entry_basis": "触发价" if trigger_price else "现价",
+            "stop_loss": stop_price, "target1": t1, "target2": t2,
+            "targets_basis": t_basis, "pyramid": pyramid, "tier": tier}
+
+
 def decide(r: dict) -> dict:
     """r = analyze() 的完整结果（含 score/capital/sentiment/levels）。"""
     sc = r.get("score", {}) or {}
@@ -164,6 +198,7 @@ def decide(r: dict) -> dict:
 
     return {"action": action,
             "action_note": "未持有者按买入读；已持有且动作为买入者可读作加仓（工具无持仓输入）",
+            "plan": _plan(action, price, t_price, stop_price, res_p, tier),
             "trigger": trigger, "trigger_price": t_price,
             "position_tier": tier, "stop_loss": stop,
             "resistance": res_p, "support": sup,

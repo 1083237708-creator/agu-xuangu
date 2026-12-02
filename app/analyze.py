@@ -70,6 +70,28 @@ def analyze(code: str, count: int = 400, with_chan_precision: bool = True) -> di
         "sentiment_hint": sentiment.get("posture"),
     }
     result["decision"] = decide(result)
+    # v4 对齐轮：江恩引擎（五维/信号流/规则胜率/汇集/角度线）、主力阶段、
+    # 策略信号回放——独立证据段，不并入综合评分与共振。
+    try:
+        from .gann_engine import gann_engine as _gann_engine
+
+        result["gann_engine"] = _gann_engine(df, theories=theories, levels=levels)
+    except Exception as e:  # noqa: BLE001
+        result["gann_engine"] = {"available": False, "note": f"江恩引擎异常：{e}"}
+    try:
+        from .stage import classify_stage as _classify_stage
+
+        result["stage"] = _classify_stage(df, capital=cap)
+    except Exception as e:  # noqa: BLE001
+        result["stage"] = {"stage": "结构不明", "basis": f"阶段分类异常：{e}",
+                           "features": {}, "note": "规则推断，非真实持仓数据"}
+    try:
+        from .strategy_backtest import strategy_states as _strategy_states
+
+        result["strategy_signals"] = _strategy_states(df)
+    except Exception as e:  # noqa: BLE001
+        result["strategy_signals"] = {"available": False,
+                                      "note": f"策略回放异常：{e}", "strategies": []}
     # 缠论精算（chan.py 多级别联立）：独立证据段，不并入综合评分；
     # 批量路径（选股池/建站全量）传 with_chan_precision=False 关闭，
     # 建站只对评分榜 Top 100 后处理补算。
