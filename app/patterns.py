@@ -108,6 +108,15 @@ def ma_patterns(df: pd.DataFrame) -> list[dict]:
     if ma20.iloc[-1] > ma20.iloc[-6] and df["low"].iloc[-1] <= v["ma20"] * 1.01 and c > v["ma20"]:
         hits.append({"name": "回踩MA20支撑", "kind": "均线形态", "dir": 1, "ago": 0,
                      "desc": "上升均线附近获支撑收回"})
+    # 旗形整理（v2 新增）：近 20 日窄幅横盘且价格位于 60 日区间上半部
+    seg20 = df.tail(20)
+    seg60 = df.tail(60)
+    rng20 = (seg20["high"].max() - seg20["low"].min()) / max(seg20["low"].min(), 1e-9)
+    rng60 = max(seg60["high"].max() - seg60["low"].min(), 1e-9)
+    pos60 = (c - seg60["low"].min()) / rng60
+    if rng20 < 0.10 and pos60 > 0.55:
+        hits.append({"name": "旗形整理(高位横盘)", "kind": "均线形态", "dir": 0, "ago": 0,
+                     "desc": f"近20日振幅仅 {rng20:.1%}，价格处60日区间 {pos60:.0%} 位横盘"})
     return hits
 
 
@@ -171,11 +180,39 @@ def bottom_patterns(df: pd.DataFrame) -> list[dict]:
     return hits
 
 
+# ---- 形态分组（v2：形态量化选股一等公民，screen 的 pattern 模式按此分组） ----
+PATTERN_GROUPS = ["突破型", "底背离与底部形态", "旗形整理", "涨停跟随",
+                  "趋势跟随", "风险形态", "其他形态"]
+_BREAKOUT_NAMES = {"蛟龙出海(一阳穿三线)", "站上年线(MA250)", "均线向上发散",
+                   "多头排列", "中长期金叉(20/60)", "均线金叉(5/10)"}
+_TREND_NAMES = {"回踩MA20支撑"}
+
+
+def classify_group(hit: dict) -> str:
+    """单个形态命中 → 选股分组。涨停跟随不在此判定（由 screen 按当日涨幅/战法补）。"""
+    name, kind, d = hit.get("name", ""), hit.get("kind", ""), hit.get("dir", 0)
+    if kind == "底部形态":
+        return "底背离与底部形态"
+    if name in _BREAKOUT_NAMES:
+        return "突破型"
+    if "旗形" in name or name == "均线粘合":
+        return "旗形整理"
+    if name in _TREND_NAMES:
+        return "趋势跟随"
+    if d < 0:
+        return "风险形态"
+    if d > 0:
+        return "趋势跟随"
+    return "其他形态"
+
+
 def all_patterns(df: pd.DataFrame) -> dict:
     cdl = candle_patterns(df)
     ma = ma_patterns(df)
     bot = bottom_patterns(df)
     hits = cdl["hits"] + ma + bot
+    for h in hits:
+        h["group"] = classify_group(h)
     return {
         "candle_total": cdl.get("count", 0),
         "ma_total": 12,

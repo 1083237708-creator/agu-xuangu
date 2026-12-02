@@ -117,8 +117,18 @@ def _process_one(symbol: str):
             "chg5": _pct(df["close"], 5), "chg20": _pct(df["close"], 20),
             "score": {"c": r["score"]["composite"], "p": r["score"]["pattern_score"],
                       "t": r["score"]["tech_score"], "th": r["score"]["theory_score"],
+                      "cap": r["score"].get("capital_score"),
                       "lean": r["score"]["lean"], "action": r["score"]["action_ref"],
                       "risk": r["score"].get("risk_note", "")},
+            "cap": {"sc": (r.get("capital") or {}).get("score"),
+                    "dir": (r.get("capital") or {}).get("dir"),
+                    "ev": (r.get("capital") or {}).get("evidence", []),
+                    "sec": (r.get("capital") or {}).get("sector")},
+            "dec": {"a": (r.get("decision") or {}).get("action"),
+                    "trg": (r.get("decision") or {}).get("trigger"),
+                    "tier": (r.get("decision") or {}).get("position_tier"),
+                    "stop": ((r.get("decision") or {}).get("stop_loss") or {}).get("price"),
+                    "flags": (r.get("decision") or {}).get("risk_flags", [])},
             "res": {"bull": r["resonance"]["bull"], "bear": r["resonance"]["bear"],
                     "neu": r["resonance"]["neutral"], "total": r["resonance"]["total"],
                     "text": r["resonance"]["text"], "voters": r["resonance"]["voters"]},
@@ -127,13 +137,21 @@ def _process_one(symbol: str):
                     "rr": r["levels"]["risk_reward"],
                     "all_sup": r["levels"]["all_supports"],
                     "all_res": r["levels"]["all_resistances"]},
-            "pats": [{"n": h["name"], "k": h["kind"], "d": h["dir"], "ago": h.get("ago", 0)}
+            "pats": [{"n": h["name"], "k": h["kind"], "d": h["dir"], "ago": h.get("ago", 0),
+                      "g": h.get("group", "")}
                      for h in r["patterns"]["hits"]],
             "pat_bull": r["patterns"]["bullish"], "pat_bear": r["patterns"]["bearish"],
             "strats": r["strategies"]["hits"],
             "th": [
-                {"k": "缠论", "d": th["chan"]["dir"], "txt": th["chan"].get("summary", "")},
-                {"k": "江恩", "d": th["gann"]["dir"], "txt": th["gann"].get("summary", "")},
+                {"k": "缠论", "d": th["chan"]["dir"], "txt": th["chan"].get("summary", ""),
+                 "x": " · ".join(x for x in [
+                     f"买卖点：{th['chan']['bsp']['type']}" if th["chan"].get("bsp") else "",
+                     f"中枢 {th['chan']['zs']['zd']}~{th['chan']['zs']['zg']}" if th["chan"].get("zs") else ""] if x)},
+                {"k": "江恩", "d": th["gann"]["dir"], "txt": th["gann"].get("summary", ""),
+                 "x": " · ".join(x for x in [
+                     f"下一变盘窗口约 {th['gann']['next_window_date']}" if th["gann"].get("next_window_date") else "",
+                     f"九方图关键位 压力 {th['gann']['sq9_key_resistance']} / 支撑 {th['gann']['sq9_key_support']}"
+                     if th["gann"].get("sq9_key_resistance") or th["gann"].get("sq9_key_support") else ""] if x)},
                 {"k": "道氏", "d": th["dow"]["dir"], "txt": th["dow"].get("summary", "")},
                 {"k": "波浪", "d": th["wave"]["dir"], "txt": th["wave"].get("label", "")},
             ],
@@ -264,6 +282,36 @@ def main() -> None:
         syms.append(data_mod.normalize(c))
     data_dir = os.path.join(args.out, "data")
     os.makedirs(data_dir, exist_ok=True)
+
+    # —— v2 预热：全市场级数据（情绪/外围/板块资金/板块决策）在主进程先拉并落
+    #    文件缓存，Pool worker 只读缓存，避免 3126 只重复拉取；任一失败不中断。
+    v2_market: dict = {}
+    try:
+        from app import capital as cap_mod
+        from app.overseas import get_overseas
+        from app.sector import sector_decisions
+        from app.sentiment import get_sentiment
+
+        t_pw = time.time()
+        v2_market["sentiment"] = get_sentiment()
+        v2_market["overseas"] = get_overseas()
+        ranking = cap_mod.sector_ranking()
+        v2_market["sector_fund_top10"] = [
+            {"name": x["industry"], "net_yi": x["net_yi"], "chg": x["chg"],
+             "leader": x["leader"]} for x in (ranking or [])[:10]]
+        v2_market["sector_decisions"] = sector_decisions(top_n=8)
+        try:
+            cap_mod.warm_ths_individual()  # 约 90s，仅作新浪资金流失败时的降级缓存
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"[info] v2 预热完成：情绪 {v2_market['sentiment'].get('phase')}"
+              f" {v2_market['sentiment'].get('score')} 分，板块决策 "
+              f"{len(v2_market['sector_decisions'].get('sectors', []))} 个，"
+              f"耗时 {time.time() - t_pw:.0f}s", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] v2 预热异常（不中断，market.json 可能缺失）：{str(e)[:120]}",
+              flush=True)
+
     print(f"[info] 全集 {len(syms)} 只，进程数 {args.procs}，开始分析…", flush=True)
 
     search_idx: list[dict] = []
@@ -346,6 +394,21 @@ def main() -> None:
 
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
+
+    # —— v2 市场级文件：情绪 + 外围 + 板块资金 Top10 + 板块决策榜（站点根目录，
+    #    新增文件不影响 intraday 工作流校验：其只查 data/ 数量与 index/intraday 非空）
+    if v2_market:
+        market = {
+            "generated_at": index["generated_at"], "trade_date": index["trade_date"],
+            "sentiment": v2_market.get("sentiment"),
+            "overseas": v2_market.get("overseas"),
+            "sector_fund_top10": v2_market.get("sector_fund_top10", []),
+            "sector_decisions": (v2_market.get("sector_decisions") or {}).get("sectors", []),
+        }
+        with open(os.path.join(args.out, "market.json"), "w", encoding="utf-8") as f:
+            json.dump(market, f, ensure_ascii=False, separators=(",", ":"))
+        print("[info] market.json 已生成（情绪/外围/板块资金/板块决策）", flush=True)
+
     tpl = os.path.join(ROOT, "tools", "site_index_template.html")
     with open(tpl, encoding="utf-8") as f:
         html = f.read()
@@ -386,6 +449,8 @@ def main() -> None:
             "top_amount": sorted((r for r in rows if r["amount"]),
                                  key=lambda r: -r["amount"])[:50],
             "top_turnover": [],
+            "seal_top": [], "seal_book": {}, "order_alerts": [],
+            "order_book_note": "派生口径快照无五档盘口数据，封单榜以盘中快照为准",
         }
         with open(os.path.join(args.out, "intraday.json"), "w",
                   encoding="utf-8") as f:

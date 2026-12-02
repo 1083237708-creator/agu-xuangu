@@ -134,8 +134,46 @@ function entryCard(e, rank){
   </div>`;
 }
 
+let MKT = null;
+async function loadMarket(){
+  try {
+    const r = await fetch("market.json", {cache: "no-store"});
+    if (r.ok) { MKT = await r.json(); renderHome(); }
+  } catch (e) { /* market.json 缺失时首页照常只显示评分榜 */ }
+}
+function marketPanel(){
+  if (!MKT) return "";
+  const st = MKT.sentiment || {}, ov = MKT.overseas || {};
+  const evLines = (st.evidence || []).map(x => `<div class="muted" style="line-height:1.6">${x}</div>`).join("");
+  const ovItems = Object.values(ov.items || {}).map(v =>
+    `<span class="pill">${v.name} <span class="${cls(v.chg)}">${v.chg > 0 ? "+" : ""}${fmt(v.chg)}%</span></span>`).join("");
+  const tags = ov.sector_tags || {};
+  const wind = Object.keys(tags).filter(k => tags[k].label === "顺风");
+  const head = Object.keys(tags).filter(k => tags[k].label === "逆风");
+  const fund = (MKT.sector_fund_top10 || []).map((x, i) =>
+    `<div class="kv"><span class="k">${i + 1}. ${x.name}（领涨 ${x.leader || "—"}）</span>
+     <span class="val"><span class="${cls(x.net_yi)}" style="font-weight:700">${x.net_yi > 0 ? "+" : ""}${fmt(x.net_yi)}亿</span>
+     <span class="muted">板块 ${sgn(x.chg)}</span></span></div>`).join("");
+  const ratingCol = r => r === "进攻" ? "#ef5350" : (r === "回避" ? "#26a69a" : "#f0b90b");
+  const secs = (MKT.sector_decisions || []).map(x =>
+    `<div class="th-item"><span class="pill" style="border-color:${ratingCol(x.rating)};color:${ratingCol(x.rating)};font-weight:700">${x.rating} ${x.score}</span>
+     <b>${x.industry}</b><div class="t muted">${x.evidence || ""}</div>
+     ${(x.top3 && x.top3.length) ? `<div class="t">强势股：${x.top3.map(t => `${t.name}(${t.code || "—"}) <span class="${cls(t.chg)}">${sgn(t.chg)}</span>`).join(" · ")}</div>` : ""}</div>`).join("");
+  return `<h2 class="sec">情绪与外围</h2>
+  <div class="box"><h3>市场情绪：<span style="color:${scoreColor(st.score || 50)}">${st.phase || "缺失"} ${st.score ?? "—"} 分</span>
+    <span class="muted" style="font-weight:400">（${st.date || ""}）</span></h3>
+    <div style="margin-bottom:6px">${st.posture || ""}</div>${evLines}</div>
+  <div class="box"><h3>隔夜外围</h3>
+    <div style="margin-bottom:6px;line-height:1.6">${ov.conclusion || "缺失"}</div>
+    <div>${ovItems}</div>
+    ${wind.length ? `<div class="muted" style="margin-top:6px">顺风板块：${wind.join("、")}</div>` : ""}
+    ${head.length ? `<div class="muted">逆风板块：${head.join("、")}</div>` : ""}</div>
+  ${fund ? `<div class="box"><h3>板块资金前排 Top 10（同花顺口径，净额）</h3>${fund}</div>` : ""}
+  ${secs ? `<div class="box"><h3>板块决策榜（进攻/持有/回避）</h3>${secs}</div>` : ""}`;
+}
 function renderHome(){
-  $("#v-home").innerHTML = `<h2 class="sec">全市场综合评分榜 Top 100</h2>` +
+  $("#v-home").innerHTML = marketPanel() +
+    `<h2 class="sec">全市场综合评分榜 Top 100</h2>` +
     D.top100.map((s, i) => entryCard(bySym[s], i + 1)).join("");
 }
 
@@ -179,10 +217,22 @@ async function loadIntra(force){
           <span class="muted" style="font-size:11px">· 共 ${b.total ?? "—"} 只</span></div></div>
       </div>
       <div class="grid" style="grid-template-columns:repeat(4,1fr)">${idxHtml}</div>
+      ${(s.seal_top && s.seal_top.length) ? `<h2 class="sec">涨停封单榜 Top 20（买一封单额）</h2>` +
+        s.seal_top.map((r, i) => `<div class="card" onclick="openDetail('${r.s}')">
+          <div class="rank">${i + 1}</div>
+          <div class="grow"><div class="nm">${r.n}</div>
+          <div class="cd">${r.c} · 封单 ${r.seal_vol} 手</div></div>
+          <div class="price"><div class="p" style="font-size:14px">${amtTxt(r.seal_amt)}</div>
+          <div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div></div>`).join("") : ""}
+      ${(s.order_alerts && s.order_alerts.length) ? `<h2 class="sec">盘口异动（较上一快照）</h2>` +
+        s.order_alerts.map(a => `<div class="card">
+          <div class="grow"><div class="nm">${a.n || a.c} <span class="bulltag">${a.label}</span></div>
+          <div class="cd">${a.c} · 封单 ${amtTxt(a.prev_seal_amt)} → ${amtTxt(a.seal_amt)}（-${fmt(a.drop_pct, 1)}%）</div></div></div>`).join("") : ""}
       <h2 class="sec">涨幅榜 Top 50</h2>${list(s.top_gainers, "pct")}
       <h2 class="sec">成交额榜 Top 50</h2>${list(s.top_amount, "amt")}
       <h2 class="sec">换手率榜 Top 30</h2>${list(s.top_turnover, "turn")}
-      <h2 class="sec">跌幅榜 Top 30</h2>${list(s.top_losers, "pct")}`;
+      <h2 class="sec">跌幅榜 Top 30</h2>${list(s.top_losers, "pct")}
+      ${s.order_book_note ? `<p class="muted" style="margin-top:10px">${s.order_book_note}</p>` : ""}`;
   } catch (e) {
     $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（交易时段每半小时更新一次，收盘后为收盘快照）。</p>';
   }
@@ -259,7 +309,14 @@ function renderDetail(){
   const pats = s.pats.length ? s.pats.map(p =>
     `<span class="pill ${p.d > 0 ? "b" : (p.d < 0 ? "s" : "")}">${p.n}（${p.k}）</span>`).join("") : '<span class="muted">无显著形态命中</span>';
   const strats = s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无战法命中</span>';
-  const ths = s.th.map(t => `<div class="th-item">${dirTxt(t.d)} <b>${t.k}</b><div class="t">${t.txt}</div></div>`).join("");
+  const ths = s.th.map(t => `<div class="th-item">${dirTxt(t.d)} <b>${t.k}</b><div class="t">${t.txt}</div>${t.x ? `<div class="t" style="color:var(--gold)">${t.x}</div>` : ""}</div>`).join("");
+  const capEv = (s.cap && s.cap.ev) ? s.cap.ev.map(x => `<div class="muted" style="line-height:1.6">${x}</div>`).join("") : "";
+  const capBlock = s.cap ? `<div class="box"><h3>资金证据（资金分 ${s.cap.sc ?? "缺失"}${s.cap.dir != null ? " · 方向 " + (s.cap.dir > 0 ? "偏多" : (s.cap.dir < 0 ? "偏空" : "中性")) : ""}）</h3>${capEv || '<div class="muted">暂无</div>'}</div>` : "";
+  const decBlock = (s.dec && s.dec.a) ? `<div class="box"><h3>量化决策（规则输出）</h3>
+    <div class="bigscore"><div class="n" style="font-size:30px;color:${s.dec.a === "买入" ? "#ef5350" : (s.dec.a === "回避" || s.dec.a === "减仓" ? "#26a69a" : "#f0b90b")}">${s.dec.a}</div>
+    <div class="grow" style="flex:1"><div>参考仓位档：<b>${s.dec.tier || "—"}</b> · 止损参考：<b>${fmt(s.dec.stop)}</b></div>
+    <div class="muted" style="margin-top:3px;line-height:1.6">触发条件：${s.dec.trg || "—"}</div>
+    ${(s.dec.flags || []).map(f => `<div style="color:#ef5350;font-size:12px;margin-top:2px">${f}</div>`).join("")}</div></div></div>` : "";
   const sups = s.lvl.all_sup.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="down val">${fmt(x[1])}</span></div>`).join("");
   const ress = s.lvl.all_res.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="up val">${fmt(x[1])}</span></div>`).join("");
   const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>`).join("");
@@ -294,9 +351,9 @@ function renderDetail(){
     <div class="box"><h3>综合评分</h3>
       <div class="bigscore"><div class="n" style="color:${scoreColor(sc.c)}">${sc.c}</div>
       <div class="grow" style="flex:1"><div class="lean">${sc.action}</div>
-      <div class="muted">形态 ${sc.p} · 技术 ${sc.t} · 理论 ${sc.th}</div>
+      <div class="muted">形态 ${sc.p} · 技术 ${sc.t} · 理论 ${sc.th} · 资金 ${sc.cap ?? "缺失"}</div>
       ${sc.risk ? `<div style="color:#ef5350;font-size:12px;margin-top:3px">${sc.risk}</div>` : ""}</div></div>
-      <div style="margin-top:8px">${bar("形态分", sc.p, "#c586ff")}${bar("技术分", sc.t, "#4f8ff7")}${bar("理论分", sc.th, "#f0b90b")}</div>
+      <div style="margin-top:8px">${bar("形态分", sc.p, "#c586ff")}${bar("技术分", sc.t, "#4f8ff7")}${bar("理论分", sc.th, "#f0b90b")}${sc.cap != null ? bar("资金分", sc.cap, "#ef5350") : ""}</div>
       <div class="muted" style="margin-top:6px">共振投票：${Object.entries(s.res.voters).map(([k, v]) => `${k}${v > 0 ? "↑" : (v < 0 ? "↓" : "→")}`).join(" · ")}</div>
     </div>
     <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60）</h3><canvas class="chart" id="kcv"></canvas></div>
@@ -310,6 +367,8 @@ function renderDetail(){
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
       <div class="muted" style="margin:8px 0 6px">战法命中</div>${strats}</div>
     <div class="box"><h3>四论研判</h3>${ths}</div>
+    ${capBlock}
+    ${decBlock}
     <div class="box"><h3>公告与新闻（参考）</h3>
       <div class="muted" style="margin-bottom:6px">仅供参考，不计入综合评分；新闻“利好”为标题关键词标记，非内容判断。</div>
       ${refBlock}</div>
@@ -342,9 +401,10 @@ fetch("index.json").then(r => r.json()).then(d => {
     if (cv) spark(cv, ix.spark, ix.chg >= 0 ? "#ef5350" : "#26a69a");
   });
   renderHome();
+  loadMarket();
   switchView("home");
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎（形态/技术/四论/战法综合评分）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v2（形态/技术/四论/战法/资金综合评分 + 情绪/外围/板块决策）· 仅供研究，不构成投资建议`;
 }).catch(e => { document.body.innerHTML = '<p style="padding:20px">数据加载失败：' + e + '</p>'; });
 </script>
 </body>

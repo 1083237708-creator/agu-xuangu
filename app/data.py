@@ -113,6 +113,35 @@ def get_name(code: str) -> str:
     return name
 
 
+def json_cache_get(key: str, ttl: float):
+    """v2 共享文件缓存：读 CACHE_DIR/v2_<key>.json，未过期返回 data，否则 None。
+
+    建站时由主进程先预热（情绪/外围/板块资金等全市场数据），多进程 worker
+    只读不写，避免 3126 只股票重复拉同一份全市场数据。
+    """
+    import json
+
+    path = os.path.join(CACHE_DIR, f"v2_{key}.json")
+    try:
+        if os.path.exists(path) and time.time() - os.path.getmtime(path) < ttl:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f).get("data")
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def json_cache_set(key: str, data) -> None:
+    import json
+
+    path = os.path.join(CACHE_DIR, f"v2_{key}.json")
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "data": data}, f, ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def spot_snapshot() -> pd.DataFrame:
     """全市场实时快照（新浪源，经 AKShare），用于选股候选池。"""
     import akshare as ak

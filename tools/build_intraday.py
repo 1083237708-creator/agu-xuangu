@@ -10,6 +10,12 @@
   top_amount   成交额榜 Top 50 / top_turnover 换手率榜 Top 30
   每条：{c 6位代码, s 带前缀代码, n 名称, p 现价, pct 涨跌幅%,
          amount 成交额(元), turnover 换手率%}
+  seal_top     涨停封单榜 Top 20（v2）：买一价[9]/买一量[10] 自腾讯五档快照，
+               封单额 = 买一价 × 买一量(手) × 100
+  seal_book    全部涨停股封单额 {代码: 元}，供下一快照算封单骤减（体积 ~2KB）
+  order_alerts 盘口异动（v2）：与上一快照 seal_book 对比，封单骤减 ≥50% 或
+               已开板的上一快照涨停股，标注「封单骤减」/「涨停开板」
+  口径声明：免费源只有五档快照 + 内外盘，没有逐笔 Level-2（见 order_book_note）。
 
 数据护栏：解析到的股票 < MIN_COUNT（默认 2000）只 → 报错退出、不写文件，
 避免把残缺快照部署上线。
@@ -126,13 +132,20 @@ def fetch_quotes(symbols: list[str]) -> dict[str, list[str]]:
     return all_q
 
 
-def build_snapshot() -> dict:
-    """拉全市场行情并组装快照 dict。解析数不足 MIN_COUNT 时抛 RuntimeError。"""
+def build_snapshot(prev_seal: dict | None = None) -> dict:
+    """拉全市场行情并组装快照 dict。解析数不足 MIN_COUNT 时抛 RuntimeError。
+
+    prev_seal：上一快照的 seal_book（{6位代码: 封单额元}），用于算封单骤减；
+    None 时 order_alerts 为空（首份快照无对比基准）。
+    """
     codes = load_codes()
     symbols = [normalize(c) for c in codes]
     t0 = time.time()
     quotes = fetch_quotes(symbols)
     rows: list[dict] = []
+    seal_book: dict[str, int] = {}
+    seal_rows: list[dict] = []
+    name_by_code: dict[str, str] = {}
     for sym in symbols:
         p = quotes.get(sym)
         if not p:
@@ -150,6 +163,36 @@ def build_snapshot() -> dict:
             "amount": int(amt_wan * 10000) if amt_wan is not None else None,
             "turnover": _f(p[38]),
         })
+        name_by_code[sym[2:]] = p[1]
+        # 盘口（v2）：涨停股封单 = 买一价[9] × 买一量[10]（手）× 100
+        if pct >= LIMIT_PCT:
+            b1p, b1v = _f(p[9]), _f(p[10])
+            if b1p and b1v:
+                seal_amt = int(b1p * b1v * 100)
+                seal_book[sym[2:]] = seal_amt
+                seal_rows.append({"c": sym[2:], "s": sym, "n": p[1],
+                                  "p": round(price, 2), "pct": round(pct, 2),
+                                  "seal_vol": int(b1v), "seal_amt": seal_amt})
+    seal_rows.sort(key=lambda r: -r["seal_amt"])
+    # 封单骤减：上一快照封板、本快照封单额 ≤ 上次 50%（含已开板=封单归零）
+    order_alerts: list[dict] = []
+    if prev_seal:
+        for code, prev_amt in prev_seal.items():
+            if not prev_amt or prev_amt <= 0:
+                continue
+            now_amt = seal_book.get(code)
+            if now_amt is None:
+                order_alerts.append({
+                    "c": code, "n": name_by_code.get(code, ""), "kind": "opened",
+                    "label": "涨停开板", "prev_seal_amt": int(prev_amt),
+                    "seal_amt": 0, "drop_pct": 100.0})
+            elif now_amt <= prev_amt * 0.5:
+                order_alerts.append({
+                    "c": code, "n": name_by_code.get(code, ""), "kind": "shrunk",
+                    "label": "封单骤减", "prev_seal_amt": int(prev_amt),
+                    "seal_amt": int(now_amt),
+                    "drop_pct": round((1 - now_amt / prev_amt) * 100, 1)})
+        order_alerts.sort(key=lambda a: -a["prev_seal_amt"])
     if len(rows) < MIN_COUNT:
         raise RuntimeError(f"解析到 {len(rows)} 只 < {MIN_COUNT}，数据不足，放弃生成")
     up = sum(1 for r in rows if r["pct"] > 0)
@@ -182,6 +225,11 @@ def build_snapshot() -> dict:
                              key=lambda r: -r["amount"])[:50],
         "top_turnover": sorted((r for r in rows if r["turnover"] is not None),
                                key=lambda r: -r["turnover"])[:30],
+        "seal_top": seal_rows[:20],
+        "seal_book": seal_book,
+        "order_alerts": order_alerts,
+        "order_book_note": ("盘口口径：腾讯五档快照（买一价/买一量）+内外盘字段；"
+                            "免费源无逐笔 Level-2，封单额=买一价×买一量×100，为快照近似"),
     }
     print(f"[info] 快照完成：解析 {len(rows)} 只，涨 {up} / 跌 {down}，"
           f"涨停 {snap['limit_up']} / 跌停 {snap['limit_down']}，"
@@ -203,10 +251,18 @@ def main() -> None:
     ap.add_argument("--min-count", type=int, default=MIN_COUNT)
     args = ap.parse_args()
     MIN_COUNT = args.min_count
-    snap = build_snapshot()  # 数据不足会抛错 → 非零退出、不写文件
     path = os.path.join(args.out, "intraday.json")
+    prev_seal = None
+    if os.path.exists(path):  # 读上一份快照的封单簿作骤减对比基准（覆盖前）
+        try:
+            with open(path, encoding="utf-8") as f:
+                prev_seal = (json.load(f) or {}).get("seal_book")
+        except Exception:  # noqa: BLE001
+            prev_seal = None
+    snap = build_snapshot(prev_seal=prev_seal)  # 数据不足会抛错 → 非零退出、不写文件
     write_snapshot(snap, path)
-    print(f"[done] intraday.json → {path}", flush=True)
+    print(f"[done] intraday.json → {path}（封单榜 {len(snap['seal_top'])} 条，"
+          f"盘口异动 {len(snap['order_alerts'])} 条）", flush=True)
 
 
 if __name__ == "__main__":

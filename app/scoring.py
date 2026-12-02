@@ -1,7 +1,10 @@
 """评分层：形态分 / 技术分 / 共振 / 综合评分 / 关键价位。
 
-综合评分 = 0.30×形态分 + 0.35×技术分 + 0.35×理论分（四论 dir 均值映射）。
-共振：14 个投票源中看多/看空的计数（4 理论 + 5 指标家族 + 形态 + 战法 + 中期均线 + 20日动量 + 量能趋势）。
+综合评分：无资金数据时 = 0.30×形态分 + 0.35×技术分 + 0.35×理论分（四论 dir 均值映射）；
+v2 有资金分时 = 0.25×形态 + 0.30×技术 + 0.30×理论 + 0.15×资金——资金（新浪超大单口径）
+与既有来源同量级（单一来源不主导结论），从其余三项等比例让出权重。
+共振：14 个投票源（4 理论 + 5 指标家族 + 形态 + 战法 + 中期均线 + 20日动量 + 量能趋势），
+v2 资金方向可用时 +1 = 15 源。
 """
 from __future__ import annotations
 
@@ -24,7 +27,8 @@ def _family_dir(indicators: dict, fam: str) -> int:
     return 1 if s > 0 else (-1 if s < 0 else 0)
 
 
-def resonance(df, patterns: dict, indicators: dict, theories: dict, strategies: dict) -> dict:
+def resonance(df, patterns: dict, indicators: dict, theories: dict, strategies: dict,
+              capital: dict | None = None) -> dict:
     ma20 = df["close"].rolling(20).mean().iloc[-1]
     ma60 = df["close"].rolling(60).mean().iloc[-1]
     price = float(df["close"].iloc[-1])
@@ -45,6 +49,9 @@ def resonance(df, patterns: dict, indicators: dict, theories: dict, strategies: 
         "形态": pat_dir, "战法": strat_dir, "中期均线": ma_trend,
         "20日动量": mom_dir, "量能趋势": vol_dir,
     }
+    # v2：资金作为第 15 个共振来源（方向来自新浪超大单资金分；缺失则不计入，保持 14 源）
+    if capital and capital.get("dir") is not None:
+        voters["资金"] = capital["dir"]
     bull = sum(1 for v in voters.values() if v > 0)
     bear = sum(1 for v in voters.values() if v < 0)
     return {"total": len(voters), "bull": bull, "bear": bear,
@@ -90,12 +97,18 @@ def key_levels(df, theories: dict) -> dict:
             "all_supports": supports[:5], "all_resistances": resistances[:5]}
 
 
-def composite(patterns: dict, indicators: dict, theories: dict, strategies: dict, df) -> dict:
+def composite(patterns: dict, indicators: dict, theories: dict, strategies: dict, df,
+              capital_score: int | None = None) -> dict:
     p_score = pattern_score(patterns)
     t_score = indicators["tech_score"]
     theory_dirs = [theories[k]["dir"] for k in ("chan", "gann", "dow", "wave")]
     theory_score = int(round((float(np.mean(theory_dirs)) + 1) / 2 * 100))
-    total = int(round(0.30 * p_score + 0.35 * t_score + 0.35 * theory_score))
+    if capital_score is not None:
+        # v2 四分量：资金占 0.15（与单一理论/家族同量级），其余三项等比例让权
+        total = int(round(0.25 * p_score + 0.30 * t_score + 0.30 * theory_score
+                          + 0.15 * capital_score))
+    else:
+        total = int(round(0.30 * p_score + 0.35 * t_score + 0.35 * theory_score))
     if strategies["hit_count"] >= 2:
         total = min(100, total + 3)
     # 短线暴跌风控：近 5 日跌幅 ≥12% 时综合分封顶 52（结构未修复前不给偏多评级）
@@ -115,4 +128,5 @@ def composite(patterns: dict, indicators: dict, theories: dict, strategies: dict
     else:
         lean, action = "偏空", "回避（偏空结构）"
     return {"pattern_score": p_score, "tech_score": t_score, "theory_score": theory_score,
+            "capital_score": capital_score,
             "composite": total, "lean": lean, "action_ref": action, "risk_note": risk_note}

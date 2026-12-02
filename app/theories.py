@@ -77,23 +77,37 @@ def chan_theory(df: pd.DataFrame) -> dict:
         out["divergence_ratio"] = ratio
 
         # 买卖点（结构判定）：向上笔结束于中枢上方且回试不回中枢≈三买，反之类推
+        # bsp 为结构化买卖点级别（一/二/三类），供决策层与页面直接取数字
         signal = "无确认买卖点"
+        bsp = {"type": "无", "level": None, "side": None}
         d = 0
         if last_dir == "向上" and zs and price > zs[1]:
             signal = "三买观察（向上笔离开中枢上方）"
+            bsp = {"type": "三买", "level": 3, "side": "买"}
             d = 1
             if ratio is not None and ratio <= 0.9:
                 signal = "顶背驰风险（创新高但力度比 %.2f ≤0.9）" % ratio
+                bsp = {"type": "一卖（顶背驰）", "level": 1, "side": "卖"}
                 d = -1
         elif last_dir == "向下" and zs and price < zs[0]:
             signal = "三卖观察（向下笔离开中枢下方）"
+            bsp = {"type": "三卖", "level": 3, "side": "卖"}
             d = -1
             if ratio is not None and ratio <= 0.9:
                 signal = "底背驰观察（创新低但力度比 %.2f ≤0.9）" % ratio
+                bsp = {"type": "一买（底背驰）", "level": 1, "side": "买"}
                 d = 1
         elif zs and zs[0] <= price <= zs[1]:
             signal = "中枢震荡，无方向性买卖点"
+            width = max(zs[1] - zs[0], 1e-9)
+            if last_dir == "向下" and price <= zs[0] + width / 3 and ratio is not None and ratio <= 0.9:
+                signal = "二买观察（中枢内回试下沿且力度衰减）"
+                bsp = {"type": "二买", "level": 2, "side": "买"}
+            elif last_dir == "向上" and price >= zs[1] - width / 3 and ratio is not None and ratio <= 0.9:
+                signal = "二卖观察（中枢内冲高上沿且力度衰减）"
+                bsp = {"type": "二卖", "level": 2, "side": "卖"}
         out["last_signal"] = signal
+        out["bsp"] = bsp
         out["dir"] = d
         out["summary"] = (f"缠论：最近笔{last_dir}，现价位于{pos}"
                           + (f"（中枢 {zs[0]:.2f}~{zs[1]:.2f}）" if zs else "")
@@ -170,8 +184,33 @@ def gann_theory(df: pd.DataFrame) -> dict:
         return {"in_window": False, "next_window": nxt, "days_to_next": (nxt - days) if nxt else None}
     win = window_info(days_since)
     d = 1 if above_1x1 else -1
+    # 下一个变盘窗口日期：锚点日期 + 窗口交易日数，按交易日推算
+    # （跳周末、未扣法定节假日，口径写明）；九方图关键价 = 离现价最近的上方/下方档位
+    def _add_trading_days(d0, n):
+        cur, left = d0, n
+        while left > 0:
+            cur = cur + pd.Timedelta(days=1)
+            if cur.weekday() < 5:
+                left -= 1
+        return cur
+
+    anchor_date = pd.Timestamp(df["date"].iloc[anchor_idx])
+    if win.get("in_window"):
+        next_win_date = pd.Timestamp(df["date"].iloc[-1])
+    elif win.get("next_window"):
+        next_win_date = _add_trading_days(anchor_date, int(win["next_window"]))
+    else:
+        next_win_date = None
+    sq9_all = [v for v in list(sq9_res.values()) + list(sq9_sup.values()) if v]
+    sq9_above = [v for v in sq9_all if v > price]
+    sq9_below = [v for v in sq9_all if v < price]
     out.update({
-        "anchor": {"type": anchor_type, "price": round(anchor_price, 2), "days_since": days_since},
+        "anchor": {"type": anchor_type, "price": round(anchor_price, 2), "days_since": days_since,
+                   "date": anchor_date.strftime("%Y-%m-%d")},
+        "next_window_date": next_win_date.strftime("%Y-%m-%d") if next_win_date is not None else None,
+        "window_date_note": "按交易日自锚点推算（跳周末，未扣法定节假日）",
+        "sq9_key_resistance": min(sq9_above) if sq9_above else None,
+        "sq9_key_support": max(sq9_below) if sq9_below else None,
         "unit_u": round(u, 4), "unit_rule": "摆动段价差/段交易日数（波动率法）",
         "line_1x1": round(line_1x1, 2), "line_1x2": round(line_1x2, 2), "line_2x1": round(line_2x1, 2),
         "above_1x1": bool(above_1x1),
@@ -182,7 +221,8 @@ def gann_theory(df: pd.DataFrame) -> dict:
     out["summary"] = (f"江恩：锚点为最近摆动{'低' if anchor_type == 'L' else '高'}点 {anchor_price:.2f}"
                       f"（{days_since} 个交易日前），1x1 线现值 {line_1x1:.2f}，现价在其"
                       f"{'上' if above_1x1 else '下'}方；八分法 50% 位 {mid:.2f}"
-                      + ("；正处时间窗口" if win["in_window"] else f"；下一时间窗 {win.get('next_window')} 日"))
+                      + ("；正处时间窗口" if win["in_window"]
+                         else f"；下一变盘窗口约 {out['next_window_date']}（锚点后 {win.get('next_window')} 个交易日）"))
     return out
 
 

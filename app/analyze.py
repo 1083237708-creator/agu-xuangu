@@ -4,9 +4,13 @@ from __future__ import annotations
 import pandas as pd
 
 from . import data as data_mod
+from .capital import stock_capital
+from .decision import decide
 from .indicators import compute_indicators
+from .overseas import get_overseas, sector_tag
 from .patterns import all_patterns
 from .scoring import composite, key_levels, resonance
+from .sentiment import get_sentiment
 from .strategies import run_strategies
 from .theories import all_theories
 
@@ -19,9 +23,16 @@ def analyze(code: str, count: int = 400) -> dict:
     indicators = compute_indicators(df)
     theories = all_theories(df)
     strategies = run_strategies(df)
-    score = composite(patterns, indicators, theories, strategies, df)
-    reson = resonance(df, patterns, indicators, theories, strategies)
+    # v2 三层：资金（个股）先进评分与共振，情绪/外围为市场级（带缓存，多股共用一份）
+    cap = stock_capital(symbol, df=df)
+    score = composite(patterns, indicators, theories, strategies, df,
+                      capital_score=cap.get("score"))
+    reson = resonance(df, patterns, indicators, theories, strategies, capital=cap)
     levels = key_levels(df, theories)
+    sentiment = get_sentiment()
+    overseas = get_overseas()
+    stock_tag = sector_tag((cap.get("sector") or {}).get("industry"),
+                           overseas.get("items", {}))
 
     last = df.iloc[-1]
     prev_close = float(df["close"].iloc[-2]) if len(df) > 1 else float(last["close"])
@@ -37,7 +48,7 @@ def analyze(code: str, count: int = 400) -> dict:
         "ma20": df["close"].rolling(20).mean().tail(180).round(2).fillna(0).tolist(),
         "ma60": df["close"].rolling(60).mean().tail(180).round(2).fillna(0).tolist(),
     }
-    return {
+    result = {
         "code": symbol, "name": name,
         "date": last["date"].strftime("%Y-%m-%d"),
         "close": round(float(last["close"]), 2),
@@ -51,4 +62,12 @@ def analyze(code: str, count: int = 400) -> dict:
         "theories": theories,
         "strategies": strategies,
         "chart": chart,
+        # v2 新增三段 + 决策层
+        "capital": cap,
+        "sentiment": sentiment,
+        "overseas": overseas,
+        "stock_sector_tag": stock_tag,
+        "sentiment_hint": sentiment.get("posture"),
     }
+    result["decision"] = decide(result)
+    return result
