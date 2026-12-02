@@ -698,6 +698,7 @@ def main() -> None:
                 "hold": rec["holding"], "d": rec["date"], "fr": rec["fresh"],
                 "pg": rec["pg"], "sg": rec["sg"], "fm": rec["fm"],
                 "tc": rec["tc"], "stg": rec["stg"]["stage"],
+                "st": rec["strats"],
             })
             if done % 200 == 0:
                 el = time.time() - t0
@@ -816,6 +817,20 @@ def main() -> None:
     for key, title, note in FM_DEFS:
         _board(f"fm:{key}", f"公式 · {title}", note,
                [e["c"] for e in by_score if key in e.get("fm", [])])
+    # —— 战法榜（v5）：二十二式中原九式新设 strat 榜；v5 新增十三式已有
+    #    等价分组（八式图形战法 → tac 榜、五式公式 → fm 榜，同源同口径），
+    #    按「已有分组复用」原则不重复设榜。 ——
+    from app.strategies import STRATEGIES as _STRATS
+
+    _NEW13 = {"均线粘合放量突破式", "MACD零轴上金叉式", "缩量回踩20日线式",
+              "三线开花式", "放量突破60日线式", "老鸭头式", "单阳不破式",
+              "多方炮式", "平台突破式", "黄金坑式", "海底捞月式",
+              "仙人指路式", "金蜘蛛式"}
+    for sname, _fn in _STRATS:
+        if sname in _NEW13:
+            continue
+        _board(f"strat:{sname}", f"战法 · {sname}", "命名战法当日命中",
+               [e["c"] for e in by_score if sname in e.get("st", [])])
     with open(os.path.join(args.out, "categories.json"), "w",
               encoding="utf-8") as f:
         json.dump({"generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -972,6 +987,23 @@ def main() -> None:
                   encoding="utf-8") as f:
             json.dump(snap, f, ensure_ascii=False, separators=(",", ":"))
         print("[info] intraday.json 收盘快照已生成（index 派生口径）", flush=True)
+
+    # —— ETF 专栏（v5）：全量清单（新浪，实测 1744 只）+ 腾讯行情 + 全量
+    #    近 60 日迷你走势 + 成交额 Top 30 详情（etfdata/）。与个股站同仓同
+    #    部署；失败不中断建站（页面显示缺失），盘中通道负责行情保鲜与
+    #    失败保留上一版。 ——
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import build_etf as be
+
+        etf = be.build_etf(args.out, with_sparks=True)
+        det_codes = be.build_details(args.out, etf["rows"])
+        be.set_details(args.out, etf, det_codes)
+        print(f"[info] ETF 专栏完成：清单 {etf['total']} 只，行情覆盖 "
+              f"{etf['quoted']} 只，详情 {len(det_codes)} 只", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] ETF 专栏构建失败（不中断，页面显示缺失）："
+              f"{str(e)[:120]}", flush=True)
 
     print(f"[done] 成功 {len(search_idx)}/{len(syms)}（失败 {len(failed)}），"
           f"耗时 {elapsed:.0f}s，单只均 {elapsed / max(len(syms), 1):.2f}s（{args.procs} 进程墙钟），"

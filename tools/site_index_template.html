@@ -103,6 +103,7 @@
 <main>
   <section class="view" id="v-home"></section>
   <section class="view" id="v-intra"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></section>
+  <section class="view" id="v-etf"><p class="muted" style="padding:16px 2px">加载 ETF 数据…</p></section>
   <section class="view" id="v-lhb"><p class="muted" style="padding:16px 2px">加载龙虎榜…</p></section>
   <section class="view" id="v-search">
     <div class="searchbox"><input id="q" type="search" placeholder="输入股票名称或代码，如：茅台 / 600519" autocomplete="off"></div>
@@ -114,6 +115,7 @@
 <nav>
   <button data-v="home" class="on">总览</button>
   <button data-v="intra">盘中</button>
+  <button data-v="etf">ETF</button>
   <button data-v="lhb">龙虎榜</button>
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
@@ -371,6 +373,99 @@ function renderLhb(){
     }).join("") || '<p class="muted">该范围下无上榜股票。</p>'}`;
   const cb = $("#lhbMb");
   if (cb) cb.addEventListener("change", () => { lhbMainOnly = cb.checked; renderLhb(); });
+}
+
+/* ---------- ETF 专栏（etf.json + etfdata/<code>.json） ---------- */
+let etfLoaded = false, ETFD = null;
+async function loadEtf(force){
+  if (etfLoaded && !force) { renderEtf(); return; }
+  try {
+    const r = await fetch("etf.json", {cache: "no-store"});
+    if (!r.ok) throw new Error("http " + r.status);
+    ETFD = await r.json(); etfLoaded = true; renderEtf();
+  } catch (e) {
+    $("#v-etf").innerHTML = '<p class="muted" style="padding:16px 2px">暂无 ETF 数据（构建失败或尚未生成）。</p>';
+  }
+}
+function etfCard(r, i){
+  const det = ETFD && (ETFD.details || []).includes(r.c);
+  return `<div class="card" ${det ? `onclick="openEtfDetail('${r.c}')"` : ""}>
+    <div class="rank">${i + 1}</div>
+    <div class="grow"><div class="nm">${escT(r.n)}${det ? '<span class="tag">详情</span>' : ""}</div>
+    <div class="cd">${r.c} · 成交 ${amtTxt(r.amount)} · 换手 ${r.turnover == null ? "—" : fmt(r.turnover) + "%"}</div></div>
+    <canvas class="etfspark" data-c="${r.c}" style="width:72px;height:18px;flex:0 0 auto"></canvas>
+    <div class="price"><div class="p">${fmt(r.p, 3)}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div></div>`;
+}
+function drawEtfSparks(rows){
+  const byCode = {};
+  rows.forEach(r => { byCode[r.c] = r; });
+  document.querySelectorAll("canvas.etfspark").forEach(cv => {
+    const r = byCode[cv.dataset.c];
+    if (r && r.spark) spark(cv, r.spark, (r.pct || 0) >= 0 ? "#ef5350" : "#26a69a");
+  });
+}
+function renderEtf(){
+  if (!ETFD) return;
+  const rows = ETFD.rows || [];
+  const top = rows.slice(0, 100);
+  $("#v-etf").innerHTML = `
+    <p class="muted" style="margin:2px 2px 8px;line-height:1.6">场内 ETF 共 <b style="color:var(--gold)">${ETFD.total ?? "—"}</b> 只 · 行情覆盖 ${ETFD.quoted ?? "—"} 只 · 更新于 ${escT(ETFD.generated_at || "—")}<br>
+    清单来源：${escT(ETFD.source || "")}；行情为腾讯批量快照，列表按成交额排序。<b>ETF 不参与个股综合评分 / 战法 / 四论</b>；带「详情」的（成交额 Top ${(ETFD.details || []).length}）点开看 K 线与当日收盘情况。</p>
+    <div class="searchbox"><input id="etfq" type="search" placeholder="搜索 ETF 名称或代码" autocomplete="off"></div>
+    <div id="etflist"><h2 class="sec">成交额榜 Top 100</h2>${top.map(etfCard).join("")}</div>`;
+  drawEtfSparks(top);
+  const inp = $("#etfq");
+  if (inp) inp.addEventListener("input", () => {
+    const q = inp.value.trim();
+    const hits = q ? rows.filter(r => r.n.includes(q) || r.c.includes(q)).slice(0, 100) : top;
+    $("#etflist").innerHTML = `<h2 class="sec">${q ? `搜索结果 ${hits.length} 只` : "成交额榜 Top 100"}</h2>` +
+      (hits.length ? hits.map(etfCard).join("") : '<p class="muted">没有匹配的 ETF。</p>');
+    drawEtfSparks(hits);
+  });
+}
+async function openEtfDetail(code){
+  curData = null;
+  switchView("detail");
+  $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">加载 ETF 数据…</p>';
+  try {
+    const r = await fetch("etfdata/" + code + ".json");
+    if (!r.ok) throw new Error("http " + r.status);
+    renderEtfDetail(await r.json());
+  } catch (e) {
+    $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">该 ETF 暂无详情数据（详情仅覆盖成交额 Top 30）。</p>';
+  }
+}
+function renderEtfDetail(d){
+  const q = d.quote || {}, ind = d.ind || {}, m = ind.macd || {};
+  $("#v-detail").innerHTML = `
+    <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
+      <span class="nm" style="font-size:19px">${escT(d.name)}</span><span class="muted">${d.code} · ${d.date}</span>
+      <span class="tag">ETF</span></div>
+    <div style="display:flex;align-items:baseline;gap:10px;margin:0 2px 10px">
+      <span style="font-size:26px;font-weight:800" class="${cls(q.chg)}">${fmt(q.close, 3)}</span>
+      <span class="chg ${cls(q.chg)}" style="font-size:15px">${sgn(q.chg)}</span>
+      <span class="muted">昨收 ${fmt(q.prev, 3)}</span></div>
+    <div class="grid">
+      <div class="cell"><div class="k">今开</div><div class="v">${fmt(q.open, 3)}</div></div>
+      <div class="cell"><div class="k">最高</div><div class="v up">${fmt(q.high, 3)}</div></div>
+      <div class="cell"><div class="k">最低</div><div class="v down">${fmt(q.low, 3)}</div></div>
+      <div class="cell"><div class="k">成交量(手)</div><div class="v">${q.vol == null ? "—" : (q.vol / 1e4).toFixed(1) + "万"}</div></div>
+      <div class="cell"><div class="k">成交额</div><div class="v">${amtTxt(q.amount)}</div></div>
+      <div class="cell"><div class="k">换手率</div><div class="v">${q.turnover == null ? "—" : fmt(q.turnover) + "%"}</div></div>
+    </div>
+    <div style="height:10px"></div>
+    <div class="box"><h3>K 线（近 ${d.chart ? d.chart.c.length : 0} 日 · MA5/10/20/60）</h3>
+    <div class="kinfo" id="kinfo"></div>
+    <canvas class="chart" id="kcv"></canvas>
+    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div></div>
+    <div class="box"><h3>基础指标（日线）</h3>
+      <div class="kv"><span class="k">MA5 / MA10</span><span class="val">${fmt(ind.ma5, 3)} / ${fmt(ind.ma10, 3)}</span></div>
+      <div class="kv"><span class="k">MA20 / MA60</span><span class="val">${fmt(ind.ma20, 3)} / ${fmt(ind.ma60, 3)}</span></div>
+      <div class="kv"><span class="k">MACD（DIF / DEA / 柱）</span><span class="val">${fmt(m.dif, 3)} / ${fmt(m.dea, 3)} / ${fmt(m.hist, 3)}</span></div>
+      <div class="kv"><span class="k">MACD 状态</span><span class="val">${escT(m.state || "—")}</span></div>
+      <div class="kv"><span class="k">RSI(14)</span><span class="val">${ind.rsi14 ?? "—"} · ${escT(ind.rsi_state || "")}</span></div>
+      <div class="muted" style="margin-top:6px;line-height:1.6">${escT(d.note || "")}</div></div>`;
+  const cv = $("#kcv"); if (cv && d.chart) setupKline(cv, d.chart);
 }
 
 let searchTimer = null;
@@ -697,6 +792,7 @@ function switchView(v){
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   window.scrollTo(0, 0);
   if (v === "intra") loadIntra(false);
+  if (v === "etf") loadEtf(false);
   if (v === "lhb") loadLhb(false);
   if (v === "detail" && !curData) $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>';
   if (v === "search") setTimeout(() => $("#q").focus(), 50);
@@ -721,7 +817,7 @@ fetch("index.json").then(r => r.json()).then(d => {
   loadCats();
   switchView("home");
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v4（形态/技术/四论/战法/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 仅供研究，不构成投资建议`;
 }).catch(e => { document.body.innerHTML = '<p style="padding:20px">数据加载失败：' + e + '</p>'; });
 </script>
 </body>

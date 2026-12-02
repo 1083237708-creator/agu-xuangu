@@ -1,6 +1,11 @@
-"""策略体系：九式命名战法，条件定义全部按公开技术分析常识自研。
+"""策略体系：命名战法（二十二式），条件定义全部按公开技术分析常识自研。
 
-每式输出 hit（命中与否）+ key_values（命中的关键数值）+ desc（条件说明）。
+原九式为形态/量价结构识别；v5 扩充十三式——五式与 build_site 的公式选股
+同源同口径（均线粘合放量突破 / MACD零轴上金叉 / 缩量回踩20日线 / 三线开花 /
+放量突破60日线，公式定义见 tools/build_site.py 的 FM_DEFS），八式由
+patterns.tactic_patterns 的图形战法提升为正式战法（老鸭头 / 单阳不破 /
+多方炮 / 平台突破 / 黄金坑 / 海底捞月 / 仙人指路 / 金蜘蛛，判定直接复用
+tactic_patterns 的命中结果，保证与分类榜单的图形战法榜同源一致）。
 战法只做形态/量价结构识别，是研究筛选工具，不构成买卖建议。
 """
 from __future__ import annotations
@@ -124,6 +129,149 @@ def s_gap_up(df: pd.DataFrame) -> dict:
             "desc": "向上跳空缺口当日不回补且量比≥1.2"}
 
 
+# ================= v5 扩充十三式 =================
+# —— 五式：公式选股同源（定义与 tools/build_site.py 的 _signal_flags / FM_DEFS 一致） ——
+
+def _insufficient() -> dict:
+    return {"hit": False, "values": {}, "desc": "数据不足"}
+
+
+def s_break60(df: pd.DataFrame) -> dict:
+    """放量突破60日线式：收盘今日上穿 MA60 且量比 ≥1.8（公式 break60 同口径）。"""
+    if len(df) < 65:
+        return _insufficient()
+    c = df["close"]
+    ma60 = c.rolling(60).mean()
+    vr = _vr(df)
+    hit = bool(c.iloc[-2] <= ma60.iloc[-2] and c.iloc[-1] > ma60.iloc[-1] and vr >= 1.8)
+    return {"hit": hit, "values": {"MA60": round(float(ma60.iloc[-1]), 2), "量比": round(vr, 2)},
+            "desc": "收盘上穿 MA60 且量比≥1.8"}
+
+
+def s_nianhe_breakout(df: pd.DataFrame) -> dict:
+    """均线粘合放量突破式：昨日 MA5/10/20/60 四线最大价差 <4%（粘合），今日
+    收盘站上四线且量比 ≥1.5（公式 nianhe 同口径）。"""
+    if len(df) < 65:
+        return _insufficient()
+    c = df["close"]
+    ma = {n: c.rolling(n).mean() for n in (5, 10, 20, 60)}
+    lines_y = [float(ma[n].iloc[-2]) for n in (5, 10, 20, 60)]
+    spread = max(lines_y) / min(lines_y) - 1
+    above = float(c.iloc[-1]) > max(float(ma[n].iloc[-1]) for n in (5, 10, 20, 60))
+    vr = _vr(df)
+    hit = bool(spread < 0.04 and above and vr >= 1.5)
+    return {"hit": hit, "values": {"昨日四线价差%": round(spread * 100, 1), "量比": round(vr, 2)},
+            "desc": "四线粘合（价差<4%）后放量站上四线（量比≥1.5）"}
+
+
+def s_macd_zero_cross(df: pd.DataFrame) -> dict:
+    """MACD零轴上金叉式：DIF、DEA 均 >0 且 DIF 今日上穿 DEA（公式
+    macd_zero_cross 同口径；零轴上金叉=强势区内的二次启动）。"""
+    if len(df) < 40:
+        return _insufficient()
+    c = df["close"]
+    dif = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+    dea = dif.ewm(span=9, adjust=False).mean()
+    hit = bool(dif.iloc[-2] <= dea.iloc[-2] and dif.iloc[-1] > dea.iloc[-1]
+               and dif.iloc[-1] > 0 and dea.iloc[-1] > 0)
+    return {"hit": hit, "values": {"DIF": round(float(dif.iloc[-1]), 3), "DEA": round(float(dea.iloc[-1]), 3)},
+            "desc": "DIF/DEA 均在零轴上方，DIF 今日上穿 DEA"}
+
+
+def s_pullback20(df: pd.DataFrame) -> dict:
+    """缩量回踩20日线式：MA20 上行、收盘在 MA60 上方，近 3 日低点回踩 MA20
+    （低点在均线 -1.5%~+2% 区间）不破，今日收盘不低于 MA20 且成交量
+    ≤0.7×前 5 日均量（公式 pullback20 同口径）。"""
+    if len(df) < 65:
+        return _insufficient()
+    c, v = df["close"], df["volume"]
+    ma20 = c.rolling(20).mean()
+    ma60 = c.rolling(60).mean()
+    vol5 = float(v.iloc[-6:-1].mean()) if len(v) >= 6 else 0.0
+    touched = any(float(df["low"].iloc[i]) <= float(ma20.iloc[i]) * 1.02
+                  and float(df["low"].iloc[i]) >= float(ma20.iloc[i]) * 0.985
+                  for i in (-3, -2, -1))
+    hit = bool(ma20.iloc[-1] > ma20.iloc[-6] and c.iloc[-1] > ma60.iloc[-1]
+               and touched and c.iloc[-1] >= ma20.iloc[-1]
+               and vol5 > 0 and float(v.iloc[-1]) <= 0.7 * vol5)
+    return {"hit": hit, "values": {"MA20": round(float(ma20.iloc[-1]), 2),
+                                   "量/5日均量": round(float(v.iloc[-1]) / vol5, 2) if vol5 > 0 else None},
+            "desc": "上升趋势缩量回踩 MA20 不破（量≤0.7×5日均量）"}
+
+
+def s_sanxian(df: pd.DataFrame) -> dict:
+    """三线开花式：MA120 与 MA250 粘合（价差 <3%），MA20 位于两者上方且
+    上行，收盘站上 MA20（公式 sanxian 同口径；需 ≥255 根）。"""
+    if len(df) < 255:
+        return _insufficient()
+    c = df["close"]
+    ma20 = c.rolling(20).mean()
+    ma120 = c.rolling(120).mean()
+    ma250 = c.rolling(250).mean()
+    if np.isnan(ma250.iloc[-1]) or ma250.iloc[-1] <= 0:
+        return _insufficient()
+    spread = max(ma120.iloc[-1], ma250.iloc[-1]) / min(ma120.iloc[-1], ma250.iloc[-1]) - 1
+    hit = bool(spread < 0.03 and ma20.iloc[-1] > ma120.iloc[-1]
+               and ma20.iloc[-1] > ma250.iloc[-1] and ma20.iloc[-1] > ma20.iloc[-6]
+               and c.iloc[-1] > ma20.iloc[-1])
+    return {"hit": hit, "values": {"120/250价差%": round(float(spread) * 100, 1)},
+            "desc": "MA120/250 粘合，MA20 在其上方上行且收盘站上 MA20"}
+
+
+# —— 八式：图形战法提升（判定直接复用 patterns.tactic_patterns，日线近似） ——
+
+def _tactic_strategy(df: pd.DataFrame, tactic_name: str, fallback_desc: str):
+    """以 tactic_patterns 的同名命中作为战法判定（与图形战法榜同源）。"""
+    from .patterns import tactic_patterns
+
+    for h in tactic_patterns(df):
+        if h["name"] == tactic_name:
+            return {"hit": True, "values": {"图形战法": tactic_name},
+                    "desc": h.get("desc") or fallback_desc}
+    return {"hit": False, "values": {"图形战法": "未命中"},
+            "desc": fallback_desc}
+
+
+def s_duck_head(df: pd.DataFrame) -> dict:
+    return _tactic_strategy(df, "老鸭头",
+                            "MA5/10 在 MA60 上方金叉冲高、死叉回踩不破 MA60 一带、再金叉成鸭嘴且温和放量（日线近似）")
+
+
+def s_single_yang(df: pd.DataFrame) -> dict:
+    return _tactic_strategy(df, "单阳不破",
+                            "大阳线（≥6%）后 4~9 日横盘不破阳线低点，今日收阳回到阳线收盘上方（日线近似）")
+
+
+def s_multi_cannon(df: pd.DataFrame) -> dict:
+    return _tactic_strategy(df, "多方炮",
+                            "两阳夹一阴：中间阴线收盘不落出首阳实体，第三阳收盘越过首阳收盘（日线近似）")
+
+
+def s_platform_breakout2(df: pd.DataFrame) -> dict:
+    return _tactic_strategy(df, "平台突破",
+                            "40 日平台振幅≤13%，今日放量（≥1.3×5日均量）收盘突破平台高点且昨日未突破（日线近似；与横盘突破式的 20 日平台口径不同）")
+
+
+def s_golden_pit(df: pd.DataFrame) -> dict:
+    return _tactic_strategy(df, "黄金坑",
+                            "自阶段高点挖坑跌幅≥12% 后，收盘回到坑口（高点 97%）上方且较坑底回升≥8%（日线近似）")
+
+
+def s_sea_moon(df: pd.DataFrame) -> dict:
+    return _tactic_strategy(df, "海底捞月",
+                            "MA13 死叉 MA34 后再金叉，MA55 走平上行，收盘站上 MA13（日线近似）")
+
+
+def s_fairy_guide(df: pd.DataFrame) -> dict:
+    return _tactic_strategy(df, "仙人指路",
+                            "上升趋势中长上影探路：上影≥2×实体且≥1.5%、量比≤2.5（日线近似，经典定义含分时冲高回落）")
+
+
+def s_golden_spider(df: pd.DataFrame) -> dict:
+    return _tactic_strategy(df, "金蜘蛛",
+                            "MA5/10/20 三金叉 4 日内重叠成点（交叉价差≤2%），均线向上发散（日线近似）")
+
+
 STRATEGIES = [
     ("趋势突破式", s_trend_breakout),
     ("量价异动式", s_volume_surge),
@@ -134,6 +282,19 @@ STRATEGIES = [
     ("空中加油式", s_relay_pullback),
     ("圆弧底式", s_arc_bottom),
     ("缺口战法式", s_gap_up),
+    ("均线粘合放量突破式", s_nianhe_breakout),
+    ("MACD零轴上金叉式", s_macd_zero_cross),
+    ("缩量回踩20日线式", s_pullback20),
+    ("三线开花式", s_sanxian),
+    ("放量突破60日线式", s_break60),
+    ("老鸭头式", s_duck_head),
+    ("单阳不破式", s_single_yang),
+    ("多方炮式", s_multi_cannon),
+    ("平台突破式", s_platform_breakout2),
+    ("黄金坑式", s_golden_pit),
+    ("海底捞月式", s_sea_moon),
+    ("仙人指路式", s_fairy_guide),
+    ("金蜘蛛式", s_golden_spider),
 ]
 
 
