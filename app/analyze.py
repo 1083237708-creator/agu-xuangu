@@ -92,6 +92,13 @@ def analyze(code: str, count: int = 400, with_chan_precision: bool = True) -> di
     except Exception as e:  # noqa: BLE001
         result["strategy_signals"] = {"available": False,
                                       "note": f"策略回放异常：{e}", "strategies": []}
+    # 筹码峰（日线近似口径）：独立证据段，不并入综合评分
+    try:
+        from .chips import chip_distribution as _chip_distribution
+
+        result["chips"] = _chip_distribution(df, symbol)
+    except Exception as e:  # noqa: BLE001
+        result["chips"] = {"available": False, "note": f"筹码计算异常：{e}"}
     # 缠论精算（chan.py 多级别联立）：独立证据段，不并入综合评分；
     # 批量路径（选股池/建站全量）传 with_chan_precision=False 关闭，
     # 建站只对评分榜 Top 100 后处理补算。

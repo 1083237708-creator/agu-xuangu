@@ -308,13 +308,21 @@ def _build_chart(data_mod, symbol: str) -> dict | None:
     def arr(series):
         return [(_r2(series.loc[i]) if series.loc[i] == series.loc[i] else None) for i in idx]
 
-    return {
+    chart = {
         "d": [d.strftime("%m-%d") for d in tail["date"]],
         "o": [_r2(x) for x in tail["open"]], "h": [_r2(x) for x in tail["high"]],
         "l": [_r2(x) for x in tail["low"]], "c": [_r2(x) for x in tail["close"]],
         "v": [int(x) for x in tail["volume"]],
         "ma5": arr(ma[5]), "ma10": arr(ma[10]), "ma20": arr(ma[20]), "ma60": arr(ma[60]),
     }
+    # 副图指标序列（与上面 130 日窗口同 df 同尾部，天然对齐）
+    try:
+        from app.indicators import indicator_series
+
+        chart["ind"] = indicator_series(df)
+    except Exception:  # noqa: BLE001
+        chart["ind"] = {}
+    return chart
 
 
 def _process_one(symbol: str):
@@ -347,6 +355,18 @@ def _process_one(symbol: str):
         if any(nm.upper().startswith("3WHITESOLDIERS") for nm in hit_names):
             tac_names.append("红三兵")
         sigs, formulas = _signal_flags(r, df)
+        # 收盘换手：优先资金证据里的腾讯快照换手；取不到时用筹码模块的
+        # 换手序列末值兜底（成交量/流通股本，单位自动判定，缓存已热）
+        turn = ((r.get("capital") or {}).get("vol") or {}).get("turnover")
+        if turn is None:
+            try:
+                from app.chips import _turnover_series
+
+                _ts = _turnover_series(df, symbol)
+                if _ts is not None and len(_ts):
+                    turn = round(float(_ts[-1]) * 100, 2)
+            except Exception:  # noqa: BLE001
+                turn = None
         rec = {
             "code": symbol, "plain": symbol[2:], "name": r["name"],
             "holding": symbol[2:] in HOLDINGS,
@@ -363,7 +383,14 @@ def _process_one(symbol: str):
             "cap": {"sc": (r.get("capital") or {}).get("score"),
                     "dir": (r.get("capital") or {}).get("dir"),
                     "ev": (r.get("capital") or {}).get("evidence", []),
-                    "sec": (r.get("capital") or {}).get("sector")},
+                    "sec": (r.get("capital") or {}).get("sector"),
+                    "net3": (((r.get("capital") or {}).get("sina") or {})
+                             .get("windows") or {}).get(3, {}).get("r0_net_yi"),
+                    "sd": ((r.get("capital") or {}).get("sina") or {})
+                    .get("latest_date")},
+            "turn": turn,
+            "chips": r.get("chips") or {"available": False,
+                                        "note": "筹码数据缺失"},
             "dec": {"a": (r.get("decision") or {}).get("action"),
                     "trg": (r.get("decision") or {}).get("trigger"),
                     "tier": (r.get("decision") or {}).get("position_tier"),
@@ -695,6 +722,9 @@ def main() -> None:
                 "p": rec["close"], "chg": rec["chg"], "vol": rec["vol"],
                 "chg5": rec["chg5"], "chg20": rec["chg20"],
                 "sc": rec["score"]["c"], "lean": rec["score"]["lean"],
+                "scp": rec["score"]["p"], "sct": rec["score"]["t"],
+                "cap3": rec["cap"].get("net3"), "csd": rec["cap"].get("sd"),
+                "turn": rec.get("turn"),
                 "hold": rec["holding"], "d": rec["date"], "fr": rec["fresh"],
                 "pg": rec["pg"], "sg": rec["sg"], "fm": rec["fm"],
                 "tc": rec["tc"], "stg": rec["stg"]["stage"],
@@ -838,6 +868,43 @@ def main() -> None:
                   f, ensure_ascii=False, separators=(",", ":"))
     print(f"[info] categories.json：{len(categories)} 个榜单，"
           f"非空 {[b['title'] for b in categories if b['count']][:8]}…", flush=True)
+
+    # —— 单项榜单（v6）：资金（新浪超大单 3 日净额）/ 换手（收盘）/ 形态分 /
+    #    技术分，各 Top 20，写 boards.json。口径与日期随榜标注；个股资金
+    #    数据在 _process_one 已随 analyze 的资金证据一并取回（cap.net3），
+    #    这里只做排序截断，不再额外发请求。——
+    def _top20(key: str, valkey: str) -> list[dict]:
+        rows = [e for e in search_idx if e.get(valkey) is not None]
+        rows.sort(key=lambda e: -e[valkey])
+        return [{"c": e["c"], "v": e[valkey],
+                 **({"d": e["csd"]} if key == "capital" else {})}
+                for e in rows[:20]]
+
+    boards = {
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "boards": {
+            "capital": {"title": "资金榜 · 超大单 3 日净流入",
+                        "note": "新浪 MoneyFlow 超大单口径，3 日净额（亿元）；"
+                                "日期为各股资金流最新日期",
+                        "rows": _top20("capital", "cap3")},
+            "turnover": {"title": "换手榜 · 收盘换手率",
+                         "note": "收盘换手率（%）：腾讯快照口径，缺失时以当日成交量/流通股本自算兜底；盘中口径见盘中页换手榜",
+                         "rows": _top20("turnover", "turn")},
+            "pattern": {"title": "形态榜 · 形态分",
+                        "note": "引擎形态分（K线/均线/底部形态综合）",
+                        "rows": _top20("pattern", "scp")},
+            "tech": {"title": "技术榜 · 技术分",
+                     "note": "引擎技术分（57 项指标状态加权）",
+                     "rows": _top20("tech", "sct")},
+        },
+    }
+    with open(os.path.join(args.out, "boards.json"), "w", encoding="utf-8") as f:
+        json.dump(boards, f, ensure_ascii=False, separators=(",", ":"))
+    print("[info] boards.json：资金 "
+          f"{len(boards['boards']['capital']['rows'])} / 换手 "
+          f"{len(boards['boards']['turnover']['rows'])} / 形态 "
+          f"{len(boards['boards']['pattern']['rows'])} / 技术 "
+          f"{len(boards['boards']['tech']['rows'])} 行", flush=True)
 
     top100 = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:100]]
 
@@ -1004,6 +1071,23 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[warn] ETF 专栏构建失败（不中断，页面显示缺失）："
               f"{str(e)[:120]}", flush=True)
+
+    # —— 分时/分钟图种子（v6）：覆盖 综合评分 Top100 ∪ 成交额 Top50，
+    #    写 tf/<代码>.json；盘中通道按同一覆盖刷新。失败不中断。 ——
+    tf_stats = {"ok": 0, "want": 0, "tiers": {}}
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import build_tf as bt
+
+        cov = bt.coverage_symbols(index, None, search_idx)
+        tf_stats = bt.build_tf_for(cov, args.out)
+        index["stats"]["tf_stocks"] = tf_stats["ok"]
+        index["stats"]["tf_tiers"] = tf_stats["tiers"]
+        with open(os.path.join(args.out, "index.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 分时数据种子失败（不中断）：{str(e)[:120]}", flush=True)
 
     print(f"[done] 成功 {len(search_idx)}/{len(syms)}（失败 {len(failed)}），"
           f"耗时 {elapsed:.0f}s，单只均 {elapsed / max(len(syms), 1):.2f}s（{args.procs} 进程墙钟），"

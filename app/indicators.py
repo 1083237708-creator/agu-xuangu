@@ -504,3 +504,87 @@ def compute_indicators(df: pd.DataFrame) -> dict:
             "bull": sum(1 for i in items if i["dir"] > 0),
             "bear": sum(1 for i in items if i["dir"] < 0),
             "neutral": sum(1 for i in items if i["dir"] == 0)}
+
+
+# ---------------- 副图指标序列（站点详情页 K 线副图，130 日） ----------------
+
+def _ser(s, days: int, nd: int = 2):
+    """Series 尾部 days 个值 → list（NaN/inf → None，round nd 位）。"""
+    if s is None:
+        return [None] * days
+    vals = s.tail(days).tolist()
+    out = []
+    for v in vals:
+        try:
+            fv = float(v)
+            out.append(round(fv, nd) if fv == fv and abs(fv) != float("inf") else None)
+        except Exception:  # noqa: BLE001
+            out.append(None)
+    return out
+
+
+def indicator_series(df: pd.DataFrame, days: int = 130) -> dict:
+    """副图画图必需的指标线序列（与 df 尾部 days 根一一对齐）。
+
+    键：macd{dif,dea,hist} / kdj{k,d,j} / rsi{rsi14} / cci{cci} /
+    boll{up,mid,low} / atr{atr} / obv{obv} / mfi{mfi} / willr{willr} /
+    roc{roc}。参数与指标注册表同口径（MACD 12/26/9、KDJ stoch 默认、
+    RSI/CCI/MFI/威廉 14、BOLL 20/2、ATR 14、ROC 10）。单个指标失败
+    只缺该键，不抛异常。
+    """
+    import pandas_ta_classic as ta
+
+    o, h, l, c, v = df["open"], df["high"], df["low"], df["close"], df["volume"]
+    out: dict[str, dict] = {}
+    try:
+        m = ta.macd(c)
+        out["macd"] = {"dif": _ser(_col(m, "MACD_"), days, 3),
+                       "dea": _ser(_col(m, "MACDs"), days, 3),
+                       "hist": _ser(_col(m, "MACDh"), days, 3)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        s = ta.stoch(h, l, c)
+        kk, dd = _col(s, "STOCHk"), _col(s, "STOCHd")
+        kl, dl = _ser(kk, days), _ser(dd, days)
+        out["kdj"] = {"k": kl, "d": dl,
+                      "j": [round(3 * a - 2 * b, 2) if a is not None and b is not None
+                            else None for a, b in zip(kl, dl)]}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["rsi"] = {"rsi14": _ser(ta.rsi(c), days)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["cci"] = {"cci": _ser(ta.cci(h, l, c), days)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        b = ta.bbands(c)
+        out["boll"] = {"up": _ser(_col(b, "BBU"), days),
+                       "mid": _ser(_col(b, "BBM"), days),
+                       "low": _ser(_col(b, "BBL"), days)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["atr"] = {"atr": _ser(ta.atr(h, l, c), days, 3)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["obv"] = {"obv": _ser(ta.obv(c, v), days, 0)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["mfi"] = {"mfi": _ser(ta.mfi(h, l, c, v), days)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["willr"] = {"willr": _ser(ta.willr(h, l, c), days)}
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["roc"] = {"roc": _ser(ta.roc(c), days)}
+    except Exception:  # noqa: BLE001
+        pass
+    return out

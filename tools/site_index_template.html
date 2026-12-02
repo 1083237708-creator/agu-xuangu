@@ -78,6 +78,7 @@
   .dir{font-weight:700; font-size:12px}
   canvas.chart{width:100%; display:block}
   #kcv{touch-action:pan-y}
+  #tfcv{touch-action:pan-y}
   .kinfo{font-size:12px; line-height:1.75; margin-bottom:6px; min-height:42px}
   .kinfo b{font-size:13px}
   footer{color:var(--sub); font-size:11px; text-align:center; padding:14px 16px 4px; line-height:1.6}
@@ -227,6 +228,60 @@ function catsPanel(){
   }).join("");
   return `<h2 class="sec">分类榜单</h2><div class="chips">${chips}</div>${body}`;
 }
+/* ---------- 首页单项榜（boards.json，构建时算好） ---------- */
+let BOARDS = null;
+async function loadBoards(){
+  try {
+    const r = await fetch("boards.json", {cache: "no-store"});
+    if (r.ok) { BOARDS = await r.json(); if (D) renderHome(); }
+  } catch (e) { /* boards.json 缺失时首页照常 */ }
+}
+function boardRow(r, i, valHtml){
+  const e = byPlain[r.c];
+  return `<div class="card" ${e ? `onclick="openDetail('${e.s}')"` : ""}>
+    <div class="rank">${i + 1}</div>
+    <div class="grow"><div class="nm">${escT(e ? e.n : r.c)}</div>
+    <div class="cd">${r.c}${r.d ? " · 资金日期 " + escT(r.d) : ""} · 现价 ${e ? fmt(e.p) : "—"} <span class="${e ? cls(e.chg) : ""}">${e ? sgn(e.chg) : ""}</span></div></div>
+    <div class="price"><div class="p" style="font-size:15px">${valHtml}</div></div></div>`;
+}
+function boardsPanel(){
+  if (!BOARDS || !BOARDS.boards) return "";
+  const B = BOARDS.boards;
+  const sec = (b, fmtV) => (!b || !b.rows || !b.rows.length) ? "" :
+    `<h2 class="sec">${escT(b.title)} Top 20</h2><p class="muted" style="margin:0 2px 6px">${escT(b.note)}</p>` +
+    b.rows.map((r, i) => boardRow(r, i, fmtV(r))).join("");
+  return sec(B.capital, r => `<span class="${cls(r.v)}">${r.v > 0 ? "+" : ""}${fmt(r.v)}亿</span>`) +
+    sec(B.turnover, r => fmt(r.v) + "%") +
+    sec(B.pattern, r => r.v + " 分") +
+    sec(B.tech, r => r.v + " 分");
+}
+/* ---------- 首页龙虎榜区块（lhb.json，净买额 Top 10） ---------- */
+let LHBH = null;
+async function loadLhbHome(){
+  try {
+    const r = await fetch("lhb.json", {cache: "no-store"});
+    if (r.ok) { LHBH = await r.json(); if (D) renderHome(); }
+  } catch (e) { /* lhb.json 缺失时区块不显示 */ }
+}
+function lhbHomePanel(){
+  if (!LHBH) return "";
+  const head = `<h2 class="sec">今日龙虎榜 · 净买额 Top 10</h2>`;
+  if (!LHBH.source_ok || !(LHBH.stocks || []).length)
+    return head + `<div class="box"><div class="muted">暂无龙虎榜数据（来源不可用或当日榜尚未发布；榜单日期以龙虎榜页为准）。</div></div>`;
+  const rows = LHBH.stocks.map(x => ({x, net: (x.records || []).reduce((a, rec) => a + (rec.net_wan || 0), 0)}))
+    .sort((a, b) => b.net - a.net).slice(0, 10);
+  return head + `<p class="muted" style="margin:0 2px 6px">榜单日期 ${escT(LHBH.date || "—")} · 点任意一行进龙虎榜页签看席位明细</p>` +
+    rows.map((o, i) => {
+      const x = o.x;
+      const main = (x.records || []).slice().sort((a, b) => Math.abs(b.net_wan || 0) - Math.abs(a.net_wan || 0))[0] || {};
+      return `<div class="card" onclick="switchView('lhb')">
+      <div class="rank">${i + 1}</div>
+      <div class="grow"><div class="nm">${escT(x.n)}</div>
+      <div class="cd">${x.c} · 当日 <span class="${cls(x.chg)}">${sgn(x.chg)}</span> · ${escT(main.reason || "")}</div></div>
+      <div class="price"><div class="p" style="font-size:15px"><span class="${cls(o.net)}">${wanTxt(o.net)}</span></div>
+      <div class="chg" style="color:var(--sub);font-weight:400">净买额</div></div></div>`;
+    }).join("");
+}
 function changesPanel(){
   const ch = D && D.changes;
   if (!ch) return "";
@@ -243,9 +298,9 @@ function changesPanel(){
   </details></div>`;
 }
 function renderHome(){
-  $("#v-home").innerHTML = marketPanel() + changesPanel() + catsPanel() +
-    `<h2 class="sec">全市场综合评分榜 Top 100</h2>` +
-    D.top100.map((s, i) => entryCard(bySym[s], i + 1)).join("");
+  $("#v-home").innerHTML = marketPanel() + changesPanel() + catsPanel() + boardsPanel() + lhbHomePanel() +
+    `<h2 class="sec">全市场综合评分榜 Top 50</h2>` +
+    D.top100.slice(0, 50).map((s, i) => entryCard(bySym[s], i + 1)).join("");
 }
 
 /* ---------- 盘中快照 ---------- */
@@ -499,13 +554,15 @@ function kInfoHtml(k, i){
   return `<b>${k.d[i]}</b> 开 <b>${fmt(k.o[i])}</b> 高 <b class="up">${fmt(k.h[i])}</b> 低 <b class="down">${fmt(k.l[i])}</b> 收 <b class="${cls(chg)}">${fmt(k.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
     `<span class="muted">量 ${volTxt(k.v[i])} · MA5 ${ma(k.ma5)} · MA20 ${ma(k.ma20)}</span>`;
 }
-function setupKline(cv, k){
+function setupKline(cv, k, opts){
+  opts = opts || {};
   KCH = {cv: cv, k: k, sel: -1};
-  const info = $("#kinfo");
+  const info = opts.info || $("#kinfo");
   const upd = i => {
     KCH.sel = i;
     drawKline(cv, k, i);
     if (info) info.innerHTML = kInfoHtml(k, i);
+    if (opts.onSel) opts.onSel(i);
   };
   if (info) info.innerHTML = kInfoHtml(k, k.c.length - 1);
   drawKline(cv, k, -1);
@@ -589,6 +646,286 @@ function drawKline(cv, k, sel){
     g.fillStyle = "#262e3b"; g.fillRect(dx, H - 13, tw, 12);
     g.fillStyle = "#e6eaf0"; g.fillText(dt, dx + 3, H - 3);
   }
+}
+
+/* ---------- K 线副图指标（自选，最多 4 框，与主图共享十字线） ----------
+   序列来自 per-stock JSON 的 k.ind（构建时与主图同 df 同 130 日窗口算好）；
+   选择记 localStorage（dw_subinds_v1），下次打开详情自动恢复。主图 scrub
+   时 setupKline 的 onSel 回调 syncSubs(i)：副图同步竖线 + 信息条读数。 */
+const SUBCFG = {
+  macd: {label: "MACD", lines: [["dif", "#f0b90b", "DIF"], ["dea", "#4f8ff7", "DEA"]], bars: "hist"},
+  kdj: {label: "KDJ", lines: [["k", "#f0b90b", "K"], ["d", "#4f8ff7", "D"], ["j", "#c586ff", "J"]]},
+  rsi: {label: "RSI(14)", lines: [["rsi14", "#c586ff", "RSI"]], guides: [30, 50, 70]},
+  cci: {label: "CCI(14)", lines: [["cci", "#f0b90b", "CCI"]], guides: [-100, 0, 100]},
+  boll: {label: "BOLL(20,2)", lines: [["up", "#8b949e", "上轨"], ["mid", "#f0b90b", "中轨"], ["low", "#8b949e", "下轨"]]},
+  atr: {label: "ATR(14)", lines: [["atr", "#4f8ff7", "ATR"]]},
+  obv: {label: "OBV", lines: [["obv", "#f0b90b", "OBV"]]},
+  mfi: {label: "MFI(14)", lines: [["mfi", "#26a69a", "MFI"]], guides: [20, 50, 80]},
+  willr: {label: "威廉 %R", lines: [["willr", "#c586ff", "%R"]], guides: [-80, -50, -20]},
+  roc: {label: "ROC(10)", lines: [["roc", "#f0b90b", "ROC"]], guides: [0]},
+};
+function loadSubKeys(){
+  try {
+    const v = JSON.parse(localStorage.getItem("dw_subinds_v1") || "null");
+    if (Array.isArray(v)) { const f = v.filter(k => SUBCFG[k]); if (f.length) return f.slice(0, 4); }
+  } catch (e) { /* localStorage 不可用时用默认 */ }
+  return ["macd"];
+}
+let SUBS = {keys: loadSubKeys(), blocks: []};
+function saveSubKeys(){ try { localStorage.setItem("dw_subinds_v1", JSON.stringify(SUBS.keys)); } catch (e) {} }
+function renderSubControls(){
+  const el = $("#subctl");
+  if (!el || !curData || !curData.k) return;
+  el.innerHTML = `<div class="muted" style="margin:8px 0 4px">副图指标（点选开关，最多 4 个）</div>` +
+    Object.keys(SUBCFG).map(key => {
+      const on = SUBS.keys.includes(key);
+      return `<span class="pill" style="cursor:pointer;${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="toggleSub('${key}')">${SUBCFG[key].label}</span>`;
+    }).join("");
+  renderSubs(curData.k.c.length - 1);
+}
+function toggleSub(key){
+  const i = SUBS.keys.indexOf(key);
+  if (i >= 0) SUBS.keys.splice(i, 1);
+  else {
+    if (SUBS.keys.length >= 4) {
+      const h = $("#subhint");
+      if (h) { h.textContent = "副图最多同时开 4 个，先点掉一个已开的再选新的。"; setTimeout(() => { if (h) h.textContent = ""; }, 2600); }
+      return;
+    }
+    SUBS.keys.push(key);
+  }
+  saveSubKeys(); renderSubControls();
+}
+function renderSubs(sel){
+  const box = $("#subs");
+  if (!box || !curData || !curData.k) return;
+  const ind = curData.k.ind || {};
+  box.innerHTML = SUBS.keys.map(key =>
+    `<div style="margin-top:8px"><div class="muted" id="subinfo-${key}" style="margin-bottom:2px"></div><canvas class="chart" id="subcv-${key}" style="height:64px"></canvas></div>`).join("");
+  SUBS.blocks = SUBS.keys.map(key => ({key, cv: $("#subcv-" + key), info: $("#subinfo-" + key), data: ind[key]}));
+  syncSubs(sel);
+}
+function syncSubs(sel){
+  if (!SUBS.blocks.length || !curData || !curData.k) return;
+  SUBS.blocks.forEach(b => drawSub(b, sel));
+}
+function drawSub(b, sel){
+  const cv = b.cv; if (!cv) return;
+  const cfg = SUBCFG[b.key], k = curData.k, n = k.c.length;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 64;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const X = i => i / (n - 1) * (W - KPR - 4) + 2;
+  if (!b.data) { if (b.info) b.info.innerHTML = `<b>${cfg.label}</b> · <span class="muted">序列缺失</span>`; return; }
+  let mn = 1e18, mx = -1e18;
+  const eat = a => (a || []).forEach(v => { if (v != null) { mn = Math.min(mn, v); mx = Math.max(mx, v); } });
+  cfg.lines.forEach(([f]) => eat(b.data[f]));
+  if (cfg.bars) eat(b.data[cfg.bars]);
+  (cfg.guides || []).forEach(v => { mn = Math.min(mn, v); mx = Math.max(mx, v); });
+  if (!(mx > mn)) { mx = mn + 1; }
+  const pad = (mx - mn) * 0.08; mx += pad; mn -= pad;
+  const Y = v => 4 + (mx - v) / (mx - mn) * (H - 10);
+  g.font = "9px sans-serif";
+  (cfg.guides || []).forEach(v => {
+    g.strokeStyle = "#2a3342"; g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(0, Y(v)); g.lineTo(W - KPR, Y(v)); g.stroke(); g.setLineDash([]);
+    g.fillStyle = "#8b96a5"; g.fillText(String(v), W - KPR + 4, Y(v) + 3);
+  });
+  if (cfg.bars) {
+    const a = b.data[cfg.bars] || [], bw2 = Math.max(1, (W - KPR) / n * .62);
+    for (let i = 0; i < n; i++){
+      if (a[i] == null) continue;
+      g.fillStyle = a[i] >= 0 ? "rgba(239,83,80,.75)" : "rgba(38,166,154,.75)";
+      const y0 = Y(0), y1 = Y(a[i]);
+      g.fillRect(X(i) - bw2 / 2, Math.min(y0, y1), bw2, Math.max(1, Math.abs(y1 - y0)));
+    }
+  }
+  cfg.lines.forEach(([f, col]) => {
+    const a = b.data[f] || [];
+    g.beginPath(); g.strokeStyle = col; g.lineWidth = 1;
+    let st = false;
+    for (let i = 0; i < n; i++){
+      if (a[i] == null) continue;
+      st ? g.lineTo(X(i), Y(a[i])) : g.moveTo(X(i), Y(a[i])); st = true;
+    }
+    g.stroke();
+  });
+  g.fillStyle = "#8b96a5";
+  const axD = v => Math.abs(v) >= 1000 ? 0 : (Math.abs(v) >= 100 ? 1 : 2);
+  g.fillText(fmt(mx - pad, axD(mx)), W - KPR + 4, 10);
+  g.fillText(fmt(mn + pad, axD(mn)), W - KPR + 4, H - 2);
+  if (sel != null && sel >= 0 && sel < n){
+    g.strokeStyle = "rgba(230,234,240,.28)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(X(sel), 0); g.lineTo(X(sel), H); g.stroke();
+  }
+  if (b.info) {
+    const fv = v => v == null ? "—" : fmt(v, Math.abs(v) >= 1000 ? 0 : (Math.abs(v) >= 100 ? 1 : 2));
+    const parts = cfg.lines.map(([f, col, lb]) => `<span style="color:${col}">${lb} ${fv((b.data[f] || [])[sel])}</span>`);
+    if (cfg.bars) parts.push(`<span style="color:#8b96a5">柱 ${fv((b.data[cfg.bars] || [])[sel])}</span>`);
+    b.info.innerHTML = `<b>${cfg.label}</b> · ${k.d[sel]} · ` + parts.join(" · ");
+  }
+}
+
+/* ---------- 筹码峰（筹码分布，日线近似口径） ---------- */
+function chipsBoxHtml(s){
+  const ch = s.chips;
+  if (!ch || !ch.available)
+    return `<div class="box"><h3>筹码峰（筹码分布）</h3><div class="muted">${escT((ch && ch.note) || "筹码数据缺失")}</div></div>`;
+  return `<div class="box"><h3>筹码峰（筹码分布 · 近 ${ch.days} 日）</h3>
+    <canvas class="chart" id="chipcv"></canvas>
+    <div class="kv"><span class="k">当前价获利比例</span><span class="val" style="font-weight:700">${fmt(ch.profit_pct, 1)}%</span></div>
+    <div class="kv"><span class="k">平均成本</span><span class="val">${fmt(ch.avg_cost)}</span></div>
+    <div class="kv"><span class="k">90% 成本集中区</span><span class="val">${fmt(ch.zone90[0])} ~ ${fmt(ch.zone90[1])}</span></div>
+    <div class="kv"><span class="k">70% 成本集中区</span><span class="val">${fmt(ch.zone70[0])} ~ ${fmt(ch.zone70[1])}</span></div>
+    <div class="muted" style="margin-top:4px;line-height:1.6">红色 = 现价下方获利筹码，青色 = 上方套牢筹码；金线 = 当前价，白虚线 = 平均成本。${escT(ch.note || "")}</div></div>`;
+}
+function drawChips(ch){
+  const cv = $("#chipcv");
+  if (!cv || !ch || !ch.available) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 220;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const bins = ch.bins, wts = ch.weights, n = bins.length, padR = KPR;
+  const mx = Math.max(...wts) || 1, bw = (W - padR) * 0.92;
+  const yOf = p => H - (p - bins[0]) / ((bins[n - 1] - bins[0]) || 1) * (H - 16) - 8;
+  const bh = Math.max(1, (H - 16) / n - 0.4);
+  for (let i = 0; i < n; i++){
+    g.fillStyle = bins[i] <= ch.current ? "rgba(239,83,80,.8)" : "rgba(38,166,154,.8)";
+    g.fillRect(0, yOf(bins[i]) - bh / 2, Math.max(0.6, wts[i] / mx * bw), bh);
+  }
+  g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
+  [bins[n - 1], bins[Math.floor(n / 2)], bins[0]].forEach(p => g.fillText(fmt(p), W - padR + 4, yOf(p) + 3));
+  const line = (p, col, dash, label) => {
+    const y = yOf(p);
+    g.strokeStyle = col; g.setLineDash(dash);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W - padR, y); g.stroke(); g.setLineDash([]);
+    g.fillStyle = col; g.fillText(label, 4, Math.max(9, y - 3));
+  };
+  line(ch.avg_cost, "#e6eaf0", [4, 3], "均本 " + fmt(ch.avg_cost));
+  line(ch.current, "#f0b90b", [], "现价 " + fmt(ch.current));
+}
+
+/* ---------- 分时 / 分钟图（tf/<代码>.json，五档切换） ----------
+   覆盖：综合评分 Top 100 ∪ 成交额 Top 50；分时档 = 当日分钟折线 + 量柱，
+   其余档 = 分钟 K 线蜡烛，十字线交互与日线一致（setupKline / 同款手势）。 */
+let TF = {data: null, tier: "minute", missing: false};
+const TF_TIERS = [["minute", "分时"], ["m5", "5分"], ["m15", "15分"], ["m30", "30分"], ["m60", "60分"]];
+function tfBoxHtml(){
+  return `<div class="box"><h3>分时 / 分钟图</h3><div id="tfbox"><div class="muted">分时数据加载中…</div></div>
+    <div class="muted" style="margin-top:4px;line-height:1.6">覆盖：综合评分 Top 100 ∪ 成交额 Top 50（约 120 只）。数据源：腾讯分钟线（分时 = 当日分钟线 minute/query；分钟 K = mkline，不复权口径），日构建给种子、盘中随快照通道刷新。手指按住滑动读数，抬手保留。</div></div>`;
+}
+async function loadTf(plain){
+  TF = {data: null, tier: "minute", missing: false};
+  renderTfBox();
+  try {
+    const r = await fetch("tf/" + plain + ".json", {cache: "no-store"});
+    if (!r.ok) throw new Error("http " + r.status);
+    TF.data = await r.json();
+    if (!TF.data[TF.tier]) TF.tier = (TF_TIERS.map(t => t[0]).find(t => TF.data[t])) || "minute";
+  } catch (e) { TF.missing = true; }
+  renderTfBox();
+}
+function setTfTier(t){
+  if (TF.data && TF.data[t]) { TF.tier = t; renderTfBox(); }
+}
+function renderTfBox(){
+  const box = $("#tfbox");
+  if (!box) return;
+  if (TF.missing) { box.innerHTML = '<div class="muted">该股不在分时覆盖范围（综合评分 Top 100 ∪ 成交额 Top 50）。</div>'; return; }
+  if (!TF.data) { box.innerHTML = '<div class="muted">分时数据加载中…</div>'; return; }
+  const chips = TF_TIERS.map(([t, lb]) => {
+    const has = !!TF.data[t], on = TF.tier === t;
+    return `<span class="pill" style="cursor:${has ? "pointer" : "default"};opacity:${has ? 1 : 0.35};${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" ${has ? `onclick="setTfTier('${t}')"` : ""}>${lb}</span>`;
+  }).join("");
+  box.innerHTML = `<div style="margin-bottom:6px">${chips}</div><div class="kinfo" id="tfinfo"></div><canvas class="chart" id="tfcv"></canvas>`;
+  const cv = $("#tfcv");
+  if (!cv) return;
+  if (TF.tier === "minute") {
+    if (TF.data.minute) setupTfLine(cv, TF.data.minute);
+  } else if (TF.data[TF.tier]) {
+    setupKline(cv, TF.data[TF.tier], {info: $("#tfinfo")});
+  }
+}
+function drawTfLine(cv, m, sel){
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 200;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const n = m.c.length, padR = KPR, volH = 30, priceH = H - volH - 18;
+  let mx = Math.max(...m.c), mn = Math.min(...m.c);
+  if (m.prev != null) { mx = Math.max(mx, m.prev); mn = Math.min(mn, m.prev); }
+  const rg = (mx - mn) || 1; mn -= rg * .06; mx += rg * .06;
+  const vmx = Math.max(...m.v, 1);
+  const X = i => i / (n - 1) * (W - padR - 4) + 2;
+  const Y = v => 6 + (mx - v) / (mx - mn) * priceH;
+  g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
+  for (let f = 0; f <= 1; f += .5){
+    const v = mn + (mx - mn) * f, y = Y(v);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W - padR, y); g.stroke();
+    g.fillText(v.toFixed(2), W - padR + 4, y + 3);
+  }
+  if (m.prev != null) {
+    g.strokeStyle = "rgba(240,185,11,.5)"; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, Y(m.prev)); g.lineTo(W - padR, Y(m.prev)); g.stroke(); g.setLineDash([]);
+  }
+  const bw = Math.max(1, (W - padR) / n * .62);
+  for (let i = 0; i < n; i++){
+    const up = i === 0 ? (m.prev == null || m.c[i] >= m.prev) : m.c[i] >= m.c[i - 1];
+    g.fillStyle = up ? "#ef5350" : "#26a69a";
+    const vh = m.v[i] / vmx * volH;
+    g.fillRect(X(i) - bw / 2, H - 14 - vh, bw, vh);
+  }
+  g.beginPath(); g.strokeStyle = "#e6eaf0"; g.lineWidth = 1.2;
+  m.c.forEach((v, i) => { i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); });
+  g.stroke();
+  g.fillStyle = "#8b96a5";
+  g.fillText(m.t[0], 2, H - 2); g.fillText(m.t[n - 1], W - padR - 30, H - 2);
+  if (sel != null && sel >= 0 && sel < n){
+    const x = X(sel), yc = Y(m.c[sel]);
+    g.strokeStyle = "rgba(230,234,240,.28)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, 4); g.lineTo(x, H - 14); g.stroke();
+    g.strokeStyle = "rgba(240,185,11,.75)"; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, yc); g.lineTo(W - padR, yc); g.stroke(); g.setLineDash([]);
+    g.fillStyle = "#f0b90b";
+    g.beginPath(); g.arc(x, yc, 2.2, 0, 7); g.fill();
+    g.fillRect(W - padR + 1, yc - 7, padR - 2, 14);
+    g.fillStyle = "#0b0e13"; g.font = "bold 10px sans-serif";
+    g.fillText(m.c[sel].toFixed(2), W - padR + 4, yc + 3);
+    g.font = "10px sans-serif";
+    const dt = m.t[sel], tw = g.measureText(dt).width + 6;
+    const dx = Math.max(0, Math.min(W - tw, x - tw / 2));
+    g.fillStyle = "#262e3b"; g.fillRect(dx, H - 13, tw, 12);
+    g.fillStyle = "#e6eaf0"; g.fillText(dt, dx + 3, H - 3);
+  }
+}
+function setupTfLine(cv, m){
+  const info = $("#tfinfo");
+  const upd = i => {
+    drawTfLine(cv, m, i);
+    if (info) {
+      const chg = m.prev ? (m.c[i] - m.prev) / m.prev * 100 : null;
+      info.innerHTML = `<b>${m.t[i]}</b> 价 <b class="${cls(chg)}">${fmt(m.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
+        `<span class="muted">量 ${volTxt(m.v[i])} · 昨收 ${fmt(m.prev)}</span>`;
+    }
+  };
+  if (info) {
+    const i = m.c.length - 1, chg = m.prev ? (m.c[i] - m.prev) / m.prev * 100 : null;
+    info.innerHTML = `<b>${m.t[i]}</b> 价 <b class="${cls(chg)}">${fmt(m.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
+      `<span class="muted">量 ${volTxt(m.v[i])} · 昨收 ${fmt(m.prev)}</span>`;
+  }
+  drawTfLine(cv, m, -1);
+  let scrub = false;
+  cv.addEventListener("pointerdown", e => {
+    scrub = true;
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    upd(kIndexAt(cv, {c: m.c}, e.clientX));
+    if (e.cancelable) e.preventDefault();
+  });
+  cv.addEventListener("pointermove", e => {
+    if (scrub || e.pointerType === "mouse") upd(kIndexAt(cv, {c: m.c}, e.clientX));
+  });
+  const end = () => { scrub = false; };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
 }
 
 async function openDetail(sym){
@@ -760,7 +1097,10 @@ function renderDetail(){
     <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60）</h3>
     <div class="kinfo" id="kinfo"></div>
     <canvas class="chart" id="kcv"></canvas>
-    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div></div>
+    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div>
+    <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div></div>
+    ${chipsBoxHtml(s)}
+    ${tfBoxHtml()}
     <div class="box"><h3>关键价位</h3>
       <div class="kv"><span class="k">支撑 · ${s.lvl.sup.label}</span><span class="down val" style="font-weight:700">${fmt(s.lvl.sup.price)}</span></div>
       <div class="kv"><span class="k">压力 · ${s.lvl.res.label}</span><span class="up val" style="font-weight:700">${fmt(s.lvl.res.price)}</span></div>
@@ -783,7 +1123,11 @@ function renderDetail(){
       <div class="muted" style="margin-bottom:6px">仅供参考，不计入综合评分；新闻“利好”为标题关键词标记，非内容判断。</div>
       ${refBlock}</div>
     <div class="box"><h3>指标状态</h3>${inds}</div>`;
-  const cv = $("#kcv"); if (cv && s.k) setupKline(cv, s.k);
+  const cv = $("#kcv");
+  if (cv && s.k) setupKline(cv, s.k, {onSel: i => syncSubs(i)});
+  renderSubControls();
+  drawChips(s.chips);
+  loadTf(s.plain);
 }
 
 function switchView(v){
@@ -815,9 +1159,11 @@ fetch("index.json").then(r => r.json()).then(d => {
   renderHome();
   loadMarket();
   loadCats();
+  loadBoards();
+  loadLhbHome();
   switchView("home");
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页含分时五档（覆盖评分 Top 100 ∪ 成交额 Top 50）/ 筹码峰（日线近似口径）/ 副图自选（最多 4 框，与主图共享十字线）· 仅供研究，不构成投资建议`;
 }).catch(e => { document.body.innerHTML = '<p style="padding:20px">数据加载失败：' + e + '</p>'; });
 </script>
 </body>

@@ -475,6 +475,31 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[warn] ETF 刷新失败，保留上一版 etf.json：{str(e)[:100]}",
               flush=True)
+    # —— 分时/分钟图刷新（v6）：复用本合并部署通道，覆盖与日构建一致
+    #    （评分 Top100 读基底 index.json ∪ 本快照成交额 Top50），写 tf/。
+    #    失败只跳过本轮 tf，不影响快照成功退出。 ——
+    try:
+        import build_tf as bt
+
+        base_index = None
+        ipath = os.path.join(args.out, "index.json")
+        if os.path.exists(ipath):
+            try:
+                with open(ipath, encoding="utf-8") as f:
+                    base_index = json.load(f)
+            except Exception:  # noqa: BLE001
+                base_index = None
+        cov = bt.coverage_symbols(base_index, snap.get("top_amount"))
+        if cov:
+            bt.build_tf_for(cov, args.out)
+            print(f"[done] tf 分时数据已随盘中通道刷新（覆盖 {len(cov)} 只）",
+                  flush=True)
+        else:
+            print("[warn] tf 覆盖集合为空（无基底 index.json），本轮跳过",
+                  flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] tf 分时刷新失败（保留上一版）：{str(e)[:100]}",
+              flush=True)
 
 
 if __name__ == "__main__":
