@@ -1,0 +1,54 @@
+"""个股/指数综合分析入口：analyze(code) → 结构化结果 dict（CLI 与 Web 共用）。"""
+from __future__ import annotations
+
+import pandas as pd
+
+from . import data as data_mod
+from .indicators import compute_indicators
+from .patterns import all_patterns
+from .scoring import composite, key_levels, resonance
+from .strategies import run_strategies
+from .theories import all_theories
+
+
+def analyze(code: str, count: int = 400) -> dict:
+    symbol = data_mod.normalize(code)
+    df = data_mod.get_bars(symbol, count=count)
+    name = data_mod.get_name(symbol)
+    patterns = all_patterns(df)
+    indicators = compute_indicators(df)
+    theories = all_theories(df)
+    strategies = run_strategies(df)
+    score = composite(patterns, indicators, theories, strategies, df)
+    reson = resonance(df, patterns, indicators, theories, strategies)
+    levels = key_levels(df, theories)
+
+    last = df.iloc[-1]
+    prev_close = float(df["close"].iloc[-2]) if len(df) > 1 else float(last["close"])
+    chart_df = df.tail(180)
+    chart = {
+        "dates": [d.strftime("%Y-%m-%d") for d in chart_df["date"]],
+        "open": chart_df["open"].round(2).tolist(),
+        "close": chart_df["close"].round(2).tolist(),
+        "high": chart_df["high"].round(2).tolist(),
+        "low": chart_df["low"].round(2).tolist(),
+        "volume": chart_df["volume"].tolist(),
+        "ma5": df["close"].rolling(5).mean().tail(180).round(2).fillna(0).tolist(),
+        "ma20": df["close"].rolling(20).mean().tail(180).round(2).fillna(0).tolist(),
+        "ma60": df["close"].rolling(60).mean().tail(180).round(2).fillna(0).tolist(),
+    }
+    return {
+        "code": symbol, "name": name,
+        "date": last["date"].strftime("%Y-%m-%d"),
+        "close": round(float(last["close"]), 2),
+        "change_pct": round((float(last["close"]) / prev_close - 1) * 100, 2),
+        "bars": len(df), "data_source": df.attrs.get("source", "cache/tencent"),
+        "score": score, "resonance": reson, "levels": levels,
+        "patterns": {"candle_total": patterns["candle_total"], "ma_total": patterns["ma_total"],
+                     "bottom_total": patterns["bottom_total"], "hits": patterns["hits"],
+                     "bullish": patterns["bullish"], "bearish": patterns["bearish"]},
+        "indicators": indicators,
+        "theories": theories,
+        "strategies": strategies,
+        "chart": chart,
+    }
