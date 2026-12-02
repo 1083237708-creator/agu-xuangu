@@ -31,13 +31,26 @@ FLOAT_TTL = 7 * 24 * 3600
 NOTE = "日线近似口径：回溯期内成交量按当日价格区间三角分布、按换手率逐日衰减；非 Level-2 真实筹码"
 
 
+_QF_CACHE: dict[str, dict | None] = {}
+
+
 def _quote_fields(symbol: str) -> dict | None:
     """腾讯行情关键字段：[6]量(手) [30]时间戳 [38]换手率% [72]流通股本(股)。
 
     双源：qt.gtimg.cn 直连 → ifzq minute/query 响应内的 qt 节点（字段
     布局一致；本机出口到 qt.gtimg.cn 有整体超时史，ifzq 主机可达）。
     流通股本 7 天缓存、调用频率低，超时给足并重试一次。
+    进程内按 symbol 备忘（ROUND5）：同一 worker 内 analyze 的筹码计算与
+    建站 csrc 生成会各调一次 _turnover_series，备忘后第二次零网络。
     """
+    if symbol in _QF_CACHE:
+        return _QF_CACHE[symbol]
+    got = _quote_fields_fetch(symbol)
+    _QF_CACHE[symbol] = got
+    return got
+
+
+def _quote_fields_fetch(symbol: str) -> dict | None:
     def parse(parts):
         if not parts or len(parts) <= 72:
             return None

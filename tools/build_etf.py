@@ -11,8 +11,12 @@
   （无换手率，标 None）。
 - 迷你走势：腾讯 fqkline 近 60 日收盘（前复权），全量逐只拉取（16 并发）；
   只在每日构建时刷新，盘中通道沿用上一版（见 build_intraday 的增补段）。
-- 详情：app.data.get_bars（腾讯 K 线）对 ETF 实测可用；只给成交额 Top 30
-  生成（K 线 130 日 + 当日收盘情况 + MA/MACD/RSI 基础指标）。
+- 详情：app.data.get_bars（腾讯 K 线）对 ETF 实测可用；ROUND5 起全量
+  生成（所有有行情的 ETF，12 线程并发）：K 线 130 日 + 副图序列 + 当日
+  收盘情况 + 基础指标 + 关键价位 + 四论（个股同一引擎，参考口径）。
+- 规模/溢价（ROUND5）：腾讯行情 [45] 总市值（亿元）= ETF 基金规模、
+  [78] IOPV；溢价率自算并与行情 [77] 官方溢价率交叉核对一致。新浪
+  兜底行无此二字段，标缺失、不进规模/溢价榜。
 
 口径红线：ETF 不套个股综合评分/战法/四论，etf.json 与详情均带 note 声明。
 失败策略：清单 <500 只视为抓取异常、抛错，调用方保留上一版 etf.json 不覆盖。
@@ -51,7 +55,7 @@ _HEADERS = {"Referer": "https://gu.qq.com/", "User-Agent": "Mozilla/5.0"}
 SPARK_DAYS = 60
 DETAIL_TOP_N = 30
 MIN_UNIVERSE = 500  # 清单低于此数视为抓取异常（全量应在 1000+）
-ETF_NOTE = "ETF 不参与个股综合评分/战法/四论；清单为新浪全量口径，行情为腾讯批量快照"
+ETF_NOTE = "ETF 不参与个股综合评分/战法/资金评分；清单为新浪全量口径，行情为腾讯批量快照；规模=腾讯行情总市值（ETF 口径即基金规模），溢价率=现价/IOPV−1（腾讯行情 IOPV 字段）；详情页 K 线/副图/关键价位/四论为个股同一引擎在 ETF 日线上的参考计算"
 
 
 def _f(x) -> float | None:
@@ -156,19 +160,31 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
             amount = int(amt_wan * 10000) if amt_wan is not None else None
             turnover = _f(p[38])
             name = p[1] or u["name"]
+            # 规模/溢价（ROUND5）：腾讯 ETF 行情 [45]=总市值（亿元，ETF 口径
+            # 即基金规模=份额×现价）、[78]=IOPV 参考净值；溢价率由现价/IOPV
+            # 自算（与行情 [77] 官方溢价率字段交叉核对过，口径一致）。
+            mcap = _f(p[45]) if len(p) > 45 else None
+            iopv = _f(p[78]) if len(p) > 78 else None
+            prem = round((price / iopv - 1) * 100, 2) \
+                if (price and iopv) else None
         elif sq.get("price"):
             price, pct, prev_c = sq["price"], sq["pct"], sq["prev"]
             amount = int(sq["amount"]) if sq.get("amount") else None
             turnover = None
             name = u["name"]
+            mcap = iopv = prem = None  # 新浪兜底无规模/IOPV 字段，如实缺失
         else:
             price = pct = prev_c = amount = turnover = None
             name = u["name"]
+            mcap = iopv = prem = None
         spark = sparks.get(sym) or (prev_rows.get(sym) or {}).get("spark")
         rows.append({"c": u["code"], "s": sym, "n": name,
                      "p": _r3(price), "pct": _r2(pct), "prev": _r3(prev_c),
                      "amount": amount,
                      "turnover": _r2(turnover) if turnover is not None else None,
+                     "mcap": _r2(mcap) if mcap is not None else None,
+                     "iopv": _r3(iopv) if iopv is not None else None,
+                     "prem": prem,
                      "spark": spark})
     rows.sort(key=lambda r: -(r["amount"] or 0))
     quoted = sum(1 for r in rows if r["p"] is not None)
@@ -192,7 +208,8 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
 
 
 def _chart(df) -> dict:
-    """130 日 K 线（与 build_site._build_chart 同结构，供详情页十字线复用）。"""
+    """130 日 K 线（与 build_site._build_chart 同结构，供详情页十字线复用；
+    ROUND5 起带 ind 副图序列，与个股详情同口径）。"""
     ma = {n: df["close"].rolling(n).mean() for n in (5, 10, 20, 60)}
     tail = df.tail(130)
     idx = tail.index
@@ -201,7 +218,7 @@ def _chart(df) -> dict:
         return [(_r3(series.loc[i]) if series.loc[i] == series.loc[i] else None)
                 for i in idx]
 
-    return {
+    chart = {
         "d": [d.strftime("%m-%d") for d in tail["date"]],
         "o": [_r3(x) for x in tail["open"]], "h": [_r3(x) for x in tail["high"]],
         "l": [_r3(x) for x in tail["low"]], "c": [_r3(x) for x in tail["close"]],
@@ -209,6 +226,15 @@ def _chart(df) -> dict:
         "ma5": arr(ma[5]), "ma10": arr(ma[10]), "ma20": arr(ma[20]),
         "ma60": arr(ma[60]),
     }
+    try:
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        from app.indicators import indicator_series
+
+        chart["ind"] = indicator_series(df)
+    except Exception:  # noqa: BLE001
+        chart["ind"] = {}
+    return chart
 
 
 def _indicators(df) -> dict:
@@ -242,11 +268,81 @@ def _indicators(df) -> dict:
             "rsi14": rsi_v, "rsi_state": rsi_state}
 
 
-def build_details(out_dir: str, rows: list[dict],
-                  top_n: int = DETAIL_TOP_N) -> list[str]:
-    """给成交额 Top N 生成 <out_dir>/etfdata/<code>.json，返回成功 code 列表。
+def _detail_one(data_mod, r: dict, ddir: str) -> str | None:
+    """一只 ETF 的详情 JSON（ROUND5：与个股同套图表/副图/关键价位/四论）。
 
-    rows 须为 etf.json 的 rows（已按成交额降序）。单只失败跳过不中断。
+    理论模块（缠论/江恩/道氏/波浪）与关键价位用个股同一引擎在 ETF 日线
+    上计算；不算个股综合评分/战法/资金/筹码（如实不适用）。
+    """
+    from app.scoring import key_levels
+    from app.theories import all_theories
+
+    df = data_mod.get_bars(r["s"], count=260)
+    if len(df) < 30:
+        return None
+    df = df.reset_index(drop=True)
+    last, prev = df.iloc[-1], df.iloc[-2]
+    close = float(last["close"])
+    th = all_theories(df)
+    lv = key_levels(df, th)
+    det = {
+        "code": r["c"], "sym": r["s"], "name": r["n"],
+        "date": last["date"].strftime("%Y-%m-%d"),
+        "quote": {
+            "open": _r3(last["open"]), "high": _r3(last["high"]),
+            "low": _r3(last["low"]), "close": _r3(close),
+            "prev": _r3(prev["close"]),
+            "chg": round((close / float(prev["close"]) - 1) * 100, 2),
+            "vol": int(last["volume"]),
+            "amount": r.get("amount"), "turnover": r.get("turnover"),
+            "mcap": r.get("mcap"), "iopv": r.get("iopv"),
+            "prem": r.get("prem"),
+        },
+        "chart": _chart(df),
+        "ind": _indicators(df),
+        "lvl": {"sup": lv["support"], "res": lv["resistance"],
+                "stop": lv["stop_ref"], "target": lv["target_ref"],
+                "rr": lv["risk_reward"],
+                "all_sup": lv["all_supports"],
+                "all_res": lv["all_resistances"]},
+        "th": [
+            {"k": "缠论", "d": th["chan"]["dir"],
+             "txt": th["chan"].get("summary", ""),
+             "x": " · ".join(x for x in [
+                 f"买卖点：{th['chan']['bsp']['type']}"
+                 if th["chan"].get("bsp") else "",
+                 f"中枢 {th['chan']['zs']['zd']}~{th['chan']['zs']['zg']}"
+                 if th["chan"].get("zs") else ""] if x)},
+            {"k": "江恩", "d": th["gann"]["dir"],
+             "txt": th["gann"].get("summary", ""),
+             "x": " · ".join(x for x in [
+                 f"下一变盘窗口约 {th['gann']['next_window_date']}"
+                 if th["gann"].get("next_window_date") else "",
+                 f"九方图关键位 压力 {th['gann']['sq9_key_resistance']} / "
+                 f"支撑 {th['gann']['sq9_key_support']}"
+                 if th["gann"].get("sq9_key_resistance")
+                 or th["gann"].get("sq9_key_support") else ""] if x)},
+            {"k": "道氏", "d": th["dow"]["dir"],
+             "txt": th["dow"].get("summary", "")},
+            {"k": "波浪", "d": th["wave"]["dir"],
+             "txt": th["wave"].get("label", "")},
+        ],
+        "note": "ETF 不参与个股综合评分/战法/资金/筹码；K 线、副图、关键价位"
+                "与四论为个股同一引擎在 ETF 日线上的计算，仅供参考",
+    }
+    with open(os.path.join(ddir, f"{r['c']}.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(det, f, ensure_ascii=False, separators=(",", ":"))
+    return r["c"]
+
+
+def build_details(out_dir: str, rows: list[dict],
+                  top_n: int | None = None) -> list[str]:
+    """给 ETF 生成 <out_dir>/etfdata/<code>.json，返回成功 code 列表。
+
+    ROUND5 起默认全量：所有有行情的 ETF 都可点开详情（此前仅成交额
+    Top 30）。top_n 传入时仍可截断（子集验证用）。12 线程并发，单只
+    失败跳过不中断。
     """
     if ROOT not in sys.path:
         sys.path.insert(0, ROOT)
@@ -254,41 +350,27 @@ def build_details(out_dir: str, rows: list[dict],
 
     ddir = os.path.join(out_dir, "etfdata")
     os.makedirs(ddir, exist_ok=True)
+    targets = [r for r in rows if r.get("p") is not None]
+    if top_n:
+        targets = targets[:top_n]
     codes: list[str] = []
-    for r in rows[:top_n]:
-        try:
-            df = data_mod.get_bars(r["s"], count=210)
-            if len(df) < 30:
-                print(f"[warn] ETF 详情 {r['s']} K 线不足 {len(df)} 根，跳过",
-                      flush=True)
-                continue
-            df = df.reset_index(drop=True)
-            last, prev = df.iloc[-1], df.iloc[-2]
-            close = float(last["close"])
-            det = {
-                "code": r["c"], "sym": r["s"], "name": r["n"],
-                "date": last["date"].strftime("%Y-%m-%d"),
-                "quote": {
-                    "open": _r3(last["open"]), "high": _r3(last["high"]),
-                    "low": _r3(last["low"]), "close": _r3(close),
-                    "prev": _r3(prev["close"]),
-                    "chg": round((close / float(prev["close"]) - 1) * 100, 2),
-                    "vol": int(last["volume"]),
-                    "amount": r.get("amount"), "turnover": r.get("turnover"),
-                },
-                "chart": _chart(df),
-                "ind": _indicators(df),
-                "note": "ETF 不参与个股综合评分/战法/四论；此处仅当日收盘情况"
-                        "与基础指标（MA/MACD/RSI）",
-            }
-            with open(os.path.join(ddir, f"{r['c']}.json"), "w",
-                      encoding="utf-8") as f:
-                json.dump(det, f, ensure_ascii=False, separators=(",", ":"))
-            codes.append(r["c"])
-        except Exception as e:  # noqa: BLE001
-            print(f"[warn] ETF 详情 {r['s']} 失败跳过：{str(e)[:100]}", flush=True)
-    print(f"[info] ETF 详情：成交额 Top {top_n} 成功 {len(codes)} 只", flush=True)
+    t0 = time.time()
+    with ThreadPoolExecutor(max_workers=12) as ex:
+        for code in ex.map(lambda r: _safe_detail(data_mod, r, ddir),
+                           targets):
+            if code:
+                codes.append(code)
+    print(f"[info] ETF 详情：目标 {len(targets)} 只，成功 {len(codes)} 只，"
+          f"耗时 {time.time() - t0:.0f}s", flush=True)
     return codes
+
+
+def _safe_detail(data_mod, r: dict, ddir: str) -> str | None:
+    try:
+        return _detail_one(data_mod, r, ddir)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] ETF 详情 {r['s']} 失败跳过：{str(e)[:100]}", flush=True)
+        return None
 
 
 def set_details(out_dir: str, etf: dict, codes: list[str]) -> None:

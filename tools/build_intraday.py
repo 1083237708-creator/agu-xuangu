@@ -6,8 +6,8 @@
   indices      7 个指数现值与涨跌
   breadth      {total, up, down, flat} 全市场涨跌家数
   limit_up / limit_down  涨停/跌停家数（±9.7% 口径）
-  top_gainers  涨幅榜 Top 50 / top_losers 跌幅榜 Top 30
-  top_amount   成交额榜 Top 50 / top_turnover 换手率榜 Top 30
+  top_gainers  涨幅榜 Top 20 / top_losers 跌幅榜 Top 20
+  top_amount   成交额榜 Top 20 / top_turnover 换手率榜 Top 20（ROUND5 起全榜 Top20）
   每条：{c 6位代码, s 带前缀代码, n 名称, p 现价, pct 涨跌幅%,
          amount 成交额(元), turnover 换手率%}
   seal_top     涨停封单榜 Top 20（v2）：买一价[9]/买一量[10] 自腾讯五档快照，
@@ -265,6 +265,49 @@ def _cls_news(limit: int = 30) -> list[dict]:
         return []
 
 
+def _jin10_news(limit: int = 30) -> list[dict]:
+    """金十快讯最近 limit 条：https://www.jin10.com/flash_newest.js
+    （免费无 key，返回 `var newest = [...]`，每条含 id/time/data）。
+
+    按 id 去重（源本身按时间倒序，去重只防同批重复）；文本取 data.title
+    优先、否则 data.content。利好标记与财联社同口径（标题关键词机械
+    标注，未经核实）。抓取失败返回空列表（页面标缺失），不编造。
+    """
+    import re
+
+    try:
+        r = requests.get("https://www.jin10.com/flash_newest.js",
+                         headers={"User-Agent": "Mozilla/5.0",
+                                  "Referer": "https://www.jin10.com/"},
+                         timeout=8)
+        m = re.search(r"=\s*(\[.*\])\s*;?\s*$", r.text.strip(), re.S)
+        if not m:
+            raise RuntimeError("flash_newest.js 格式异常")
+        raw = json.loads(m.group(1))
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 金十快讯抓取失败：{str(e)[:100]}", flush=True)
+        return []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for it in raw:
+        fid = str(it.get("id") or "")
+        if not fid or fid in seen:
+            continue
+        seen.add(fid)
+        data = it.get("data") or {}
+        text = (data.get("title") or data.get("content") or "").strip()
+        if not text:
+            continue
+        t = str(it.get("time") or "")
+        out.append({"t": t[11:16] if len(t) >= 16 else t,
+                    "title": text[:120],
+                    "good": any(k in text for k in GOOD_KW),
+                    "src": "金十"})
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _sector_funds() -> list[dict]:
     """同花顺行业资金盘中榜 Top10（与 app/capital.py 同口径）。失败返回 []。"""
     try:
@@ -410,17 +453,18 @@ def build_snapshot(prev_seal: dict | None = None) -> dict:
                     "flat": len(rows) - up - down},
         "limit_up": sum(1 for r in rows if r["pct"] >= LIMIT_PCT),
         "limit_down": sum(1 for r in rows if r["pct"] <= -LIMIT_PCT),
-        "top_gainers": by_pct[:50],
-        "top_losers": by_pct[-30:][::-1],
+        "top_gainers": by_pct[:20],
+        "top_losers": by_pct[-20:][::-1],
         "top_amount": sorted((r for r in rows if r["amount"] is not None),
-                             key=lambda r: -r["amount"])[:50],
+                             key=lambda r: -r["amount"])[:20],
         "top_turnover": sorted((r for r in rows if r["turnover"] is not None),
-                               key=lambda r: -r["turnover"])[:30],
+                               key=lambda r: -r["turnover"])[:20],
         "seal_top": seal_rows[:20],
         "seal_book": seal_book,
         "order_alerts": order_alerts,
         "sentiment": _intraday_sentiment(),
         "news": _cls_news(30),
+        "news_jin10": _jin10_news(30),
         "sector_funds": _sector_funds(),
         "order_book_note": ("盘口口径：腾讯五档快照（买一价/买一量）+内外盘字段；"
                             "免费源无逐笔 Level-2，封单额=买一价×买一量×100，为快照近似"),
@@ -512,13 +556,13 @@ def assemble_zone_snapshot(rows: list[dict], seal_book: dict,
         "limit_down": sum(1 for r in rows
                           if r["pct"] <= -_zone_limit_pct(r["c"],
                                                           r.get("bd"))),
-        "top_gainers": by_pct[:50],
-        "top_losers": by_pct[-30:][::-1],
+        "top_gainers": by_pct[:20],
+        "top_losers": by_pct[-20:][::-1],
         "top_amount": sorted((r for r in rows if r["amount"] is not None),
-                             key=lambda r: -r["amount"])[:50],
+                             key=lambda r: -r["amount"])[:20],
         "top_turnover": sorted((r for r in rows
                                 if r["turnover"] is not None),
-                               key=lambda r: -r["turnover"])[:30],
+                               key=lambda r: -r["turnover"])[:20],
         "seal_top": seal_rows[:20],
         "seal_book": seal_book,
         "order_alerts": order_alerts,

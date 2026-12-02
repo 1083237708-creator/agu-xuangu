@@ -111,12 +111,22 @@
     border-right:0; border-radius:8px 0 0 8px; padding:10px 5px; font-size:12px;
     letter-spacing:2px; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,.4)}
   #refreshBtn.busy{opacity:.55; pointer-events:none}
+  .krow{display:flex; gap:6px; align-items:flex-start}
+  .kmain{flex:1; min-width:0}
+  .kchips{flex:0 0 112px; min-width:0}
+  .perbar{display:flex; gap:5px; flex-wrap:wrap; margin-bottom:6px; position:relative}
+  .perbar .pill{margin:0; cursor:pointer}
+  .perpop{position:absolute; top:30px; right:0; z-index:9; background:var(--card2);
+    border:1px solid var(--line); border-radius:8px; padding:6px;
+    box-shadow:0 4px 14px rgba(0,0,0,.5)}
+  .perpop .pill{margin:2px}
 </style>
 </head>
 <body>
 <header><div class="idxrow" id="idxrow"></div></header>
 <main>
   <section class="view" id="v-home"></section>
+  <section class="view" id="v-cats"><p class="muted" style="padding:16px 2px">加载分类榜单…</p></section>
   <section class="view" id="v-intra"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></section>
   <section class="view" id="v-etf"><p class="muted" style="padding:16px 2px">加载 ETF 数据…</p></section>
   <section class="view" id="v-lhb"><p class="muted" style="padding:16px 2px">加载龙虎榜…</p></section>
@@ -131,6 +141,7 @@
 <footer id="foot"></footer>
 <nav>
   <button data-v="home" class="on">总览</button>
+  <button data-v="cats">分类榜</button>
   <button data-v="intra">盘中</button>
   <button data-v="etf">ETF</button>
   <button data-v="lhb">龙虎榜</button>
@@ -235,11 +246,17 @@ let CATS = null;
 async function loadCats(){
   try {
     const r = await fetch("categories.json", {cache: "no-store"});
-    if (r.ok) { CATS = await r.json(); renderHome(); }
-  } catch (e) { /* categories.json 缺失时首页只显示 Top 100 */ }
+    if (r.ok) { CATS = await r.json(); renderCats(); }
+  } catch (e) { /* categories.json 缺失时分类榜页显示缺失 */ }
+}
+function renderCats(){
+  const host = $("#v-cats");
+  if (!host) return;
+  host.innerHTML = CATS ? catsPanel()
+    : '<p class="muted" style="padding:16px 2px">分类榜单数据缺失（旧构建无 categories.json）。</p>';
 }
 function catsPanel(){
-  if (!CATS || !CATS.boards) return "";
+  if (!CATS || !CATS.boards) return '<p class="muted">分类榜单数据缺失。</p>';
   const boards = CATS.boards;
   const chips = boards.map((b, i) =>
     `<a href="#bd${i}">${escT(b.title)} · ${b.count}</a>`).join("");
@@ -348,14 +365,16 @@ async function loadIndices(){
 }
 function indicesPanel(){
   if (!IDX || !(IDX.indices || []).length) return "";
-  const cards = IDX.indices.map(x => `<div class="box" style="flex:1 1 44%;min-width:158px;margin-bottom:0">
+  const det = IDX.details || [];
+  const cards = IDX.indices.map(x => { const has = det.includes(x.code);
+    return `<div class="box" style="flex:1 1 44%;min-width:158px;margin-bottom:0;${has ? "cursor:pointer" : ""}" ${has ? `onclick="openIndexDetail('${x.code}')"` : ""}>
     <div style="display:flex;justify-content:space-between;align-items:baseline"><b>${escT(x.name)}</b><span class="muted">${escT(x.date || "")}</span></div>
     <div style="font-size:20px;font-weight:800" class="${cls(x.chg)}">${fmt(x.close)} <span style="font-size:13px">${sgn(x.chg)}</span></div>
     <div class="muted" style="line-height:1.7">5日 <span class="${cls(x.chg5)}">${sgn(x.chg5)}</span> · 20日 <span class="${cls(x.chg20)}">${sgn(x.chg20)}</span> · 60日 <span class="${cls(x.chg60)}">${sgn(x.chg60)}</span><br>
     量比 ${fmt(x.vol_ratio)} · ${escT(x.arrange)}${x.above_ma60 ? " · MA60上方" : " · MA60下方"}<br>
     量价：${escT(x.vp_state)} · 量分 ${fmt(x.vol_score, 1)}${x.ind_bull != null ? ` · 指标 多${x.ind_bull}/空${x.ind_bear}` : ""}</div>
     <div style="margin:4px 0">${(x.tags || []).map(t => `<span class="pill">${escT(t.name)}${t.dir > 0 ? " ▲多" : (t.dir < 0 ? " ▼空" : " ●")}</span>`).join("")}</div>
-    <div class="t">建议（规则生成）：<b>${escT(x.advice || "")}</b></div></div>`).join("");
+    <div class="t">建议（规则生成）：<b>${escT(x.advice || "")}</b></div>${has ? '<div class="muted" style="margin-top:2px">点开看 K 线与理论详情 ›</div>' : ""}</div>`; }).join("");
   return `<h2 class="sec">指数诊断</h2><div style="display:flex;flex-wrap:wrap;gap:8px">${cards}</div>
   <p class="muted" style="margin:6px 2px 0;line-height:1.6">${escT(IDX.note || "")}${(IDX.missing || []).length ? ` 缺失未列：${IDX.missing.map(m => escT(m.name)).join("、")}。` : ""}</p>`;
 }
@@ -416,7 +435,7 @@ function changesPanel(){
   </details></div>`;
 }
 function renderHome(){
-  $("#v-home").innerHTML = indicesPanel() + marketPanel() + secSigPanel() + changesPanel() + catsPanel() + boardsPanel() + lhbHomePanel() +
+  $("#v-home").innerHTML = indicesPanel() + marketPanel() + secSigPanel() + changesPanel() + boardsPanel() + lhbHomePanel() +
     `<h2 class="sec">全市场综合评分榜 Top 50</h2>` +
     D.top100.slice(0, 50).map((s, i) => entryCard(bySym[s], i + 1)).join("") +
     xPanel();
@@ -485,14 +504,18 @@ async function loadIntra(force){
         s.order_alerts.map(a => `<div class="card">
           <div class="grow"><div class="nm">${a.n || a.c} <span class="bulltag">${a.label}</span></div>
           <div class="cd">${a.c} · 封单 ${amtTxt(a.prev_seal_amt)} → ${amtTxt(a.seal_amt)}（-${fmt(a.drop_pct, 1)}%）</div></div></div>`).join("") : ""}
-      <h2 class="sec">涨幅榜 Top 50</h2>${list(s.top_gainers, "pct")}
-      <h2 class="sec">成交额榜 Top 50</h2>${list(s.top_amount, "amt")}
-      <h2 class="sec">换手率榜 Top 30</h2>${list(s.top_turnover, "turn")}
-      <h2 class="sec">跌幅榜 Top 30</h2>${list(s.top_losers, "pct")}
+      <h2 class="sec">涨幅榜 Top 20</h2>${list(s.top_gainers, "pct")}
+      <h2 class="sec">成交额榜 Top 20</h2>${list(s.top_amount, "amt")}
+      <h2 class="sec">换手率榜 Top 20</h2>${list(s.top_turnover, "turn")}
+      <h2 class="sec">跌幅榜 Top 20</h2>${list(s.top_losers, "pct")}
       ${(s.news && s.news.length) ? `<h2 class="sec">新闻流（财联社电报）</h2>` +
         s.news.map(n => `<div class="ref-item"><span class="dt">${escT(n.t)}</span>${n.good ? '<span class="bulltag">利好</span>' : ""}<br>${escT(n.title)}</div>`).join("") +
         `<p class="muted" style="margin-top:6px;line-height:1.6">「利好」仅为标题关键词标记（中标/签约/增持/回购/预增/扭亏/获批/订单/合作/分红），未经核实；公司消息以巨潮公告为准。</p>`
       : `<h2 class="sec">新闻流（财联社电报）</h2><p class="muted">新闻数据缺失（电报抓取失败）</p>`}
+      ${(s.news_jin10 && s.news_jin10.length) ? `<h2 class="sec">新闻流（金十快讯）</h2>` +
+        s.news_jin10.map(n => `<div class="ref-item"><span class="dt">${escT(n.t)} · 金十</span>${n.good ? '<span class="bulltag">利好</span>' : ""}<br>${escT(n.title)}</div>`).join("") +
+        `<p class="muted" style="margin-top:6px;line-height:1.6">来源：金十数据快讯（flash_newest，免费公开源，与财联社电报并列，口径独立）；「利好」同为标题关键词机械标记，未经核实。</p>`
+      : `<h2 class="sec">新闻流（金十快讯）</h2><p class="muted">金十快讯数据缺失（抓取失败）</p>`}
       ${s.order_book_note ? `<p class="muted" style="margin-top:10px">${s.order_book_note}</p>` : ""}`;
     await loadXIntra();
   } catch (e) {
@@ -547,10 +570,10 @@ async function loadXIntra(){
         z.order_alerts.map(a => `<div class="card">
           <div class="grow"><div class="nm">${a.n || a.c} <span class="bulltag">${a.label}</span></div>
           <div class="cd">${a.c} · 封单 ${amtTxt(a.prev_seal_amt)} → ${amtTxt(a.seal_amt)}（-${fmt(a.drop_pct, 1)}%）</div></div></div>`).join("") : ""}
-      <h2 class="sec">专区涨幅榜 Top 50</h2>${list(z.top_gainers, "pct")}
-      <h2 class="sec">专区成交额榜 Top 50</h2>${list(z.top_amount, "amt")}
-      <h2 class="sec">专区换手率榜 Top 30</h2>${list(z.top_turnover, "turn")}
-      <h2 class="sec">专区跌幅榜 Top 30</h2>${list(z.top_losers, "pct")}
+      <h2 class="sec">专区涨幅榜 Top 20</h2>${list(z.top_gainers, "pct")}
+      <h2 class="sec">专区成交额榜 Top 20</h2>${list(z.top_amount, "amt")}
+      <h2 class="sec">专区换手率榜 Top 20</h2>${list(z.top_turnover, "turn")}
+      <h2 class="sec">专区跌幅榜 Top 20</h2>${list(z.top_losers, "pct")}
       ${z.caliber ? `<p class="muted" style="margin-top:10px">${escT(z.caliber)}</p>` : ""}`;
     host.appendChild(div);
   } catch (e) { /* xintraday.json 缺失时专区盘中段不显示，盘中页照常 */ }
@@ -606,7 +629,11 @@ function renderLhb(){
   if (cb) cb.addEventListener("change", () => { lhbMainOnly = cb.checked; renderLhb(); });
 }
 
-/* ---------- ETF 专栏（etf.json + etfdata/<code>.json） ---------- */
+/* ---------- ETF 专栏（etf.json + etfdata/<code>.json） ----------
+   ROUND5：全部有行情的 ETF 均可点开详情（etfdata 全量生成）；榜单
+   成交额/涨幅/跌幅/规模/溢价率五榜，全部 Top 20（前端从 etf.json
+   全量 rows 现算排序）。规模 = 腾讯行情总市值（ETF 口径即基金规模），
+   溢价率 = 现价/IOPV−1；无此二字段的行（新浪兜底）不进规模/溢价榜。 */
 let etfLoaded = false, ETFD = null, etfCur = null;
 async function loadEtf(force){
   if (etfLoaded && !force) { renderEtf(); return; }
@@ -618,14 +645,13 @@ async function loadEtf(force){
     $("#v-etf").innerHTML = '<p class="muted" style="padding:16px 2px">暂无 ETF 数据（构建失败或尚未生成）。</p>';
   }
 }
-function etfCard(r, i){
-  const det = ETFD && (ETFD.details || []).includes(r.c);
-  return `<div class="card" ${det ? `onclick="openEtfDetail('${r.c}')"` : ""}>
+function etfCard(r, i, valHtml){
+  return `<div class="card" onclick="openEtfDetail('${r.c}')">
     <div class="rank">${i + 1}</div>
-    <div class="grow"><div class="nm">${escT(r.n)}${det ? '<span class="tag">详情</span>' : ""}</div>
-    <div class="cd">${r.c} · 成交 ${amtTxt(r.amount)} · 换手 ${r.turnover == null ? "—" : fmt(r.turnover) + "%"}</div></div>
+    <div class="grow"><div class="nm">${escT(r.n)}</div>
+    <div class="cd">${r.c} · 成交 ${amtTxt(r.amount)} · 换手 ${r.turnover == null ? "—" : fmt(r.turnover) + "%"}${r.mcap != null ? ` · 规模 ${fmt(r.mcap, 1)}亿` : ""}${r.prem != null ? ` · 溢价 <span class="${cls(r.prem)}">${r.prem > 0 ? "+" : ""}${fmt(r.prem)}%</span>` : ""}</div></div>
     <canvas class="etfspark" data-c="${r.c}" style="width:72px;height:18px;flex:0 0 auto"></canvas>
-    <div class="price"><div class="p">${fmt(r.p, 3)}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div></div>`;
+    <div class="price"><div class="p">${valHtml || fmt(r.p, 3)}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div></div>`;
 }
 function drawEtfSparks(rows){
   const byCode = {};
@@ -635,28 +661,44 @@ function drawEtfSparks(rows){
     if (r && r.spark) spark(cv, r.spark, (r.pct || 0) >= 0 ? "#ef5350" : "#26a69a");
   });
 }
+function etfBoardHtml(title, rows, valFn, note){
+  if (!rows.length) return "";
+  return `<h2 class="sec">${title} Top 20</h2>` +
+    (note ? `<p class="muted" style="margin:0 2px 6px">${note}</p>` : "") +
+    rows.map((r, i) => etfCard(r, i, valFn ? valFn(r) : null)).join("");
+}
 function renderEtf(){
   if (!ETFD) return;
   const rows = ETFD.rows || [];
-  const top = rows.slice(0, 100);
+  const byAmt = rows.slice(0, 20);
+  const byGain = rows.filter(r => r.pct != null).slice().sort((a, b) => b.pct - a.pct).slice(0, 20);
+  const byLoss = rows.filter(r => r.pct != null).slice().sort((a, b) => a.pct - b.pct).slice(0, 20);
+  const byMcap = rows.filter(r => r.mcap != null).slice().sort((a, b) => b.mcap - a.mcap).slice(0, 20);
+  const byPrem = rows.filter(r => r.prem != null).slice().sort((a, b) => b.prem - a.prem).slice(0, 20);
+  const shown = [...byAmt, ...byGain, ...byLoss, ...byMcap, ...byPrem];
   $("#v-etf").innerHTML = `
     <p class="muted" style="margin:2px 2px 8px;line-height:1.6">场内 ETF 共 <b style="color:var(--gold)">${ETFD.total ?? "—"}</b> 只 · 行情覆盖 ${ETFD.quoted ?? "—"} 只 · 更新于 ${escT(ETFD.generated_at || "—")}<br>
-    清单来源：${escT(ETFD.source || "")}；行情为腾讯批量快照，列表按成交额排序。<b>ETF 不参与个股综合评分 / 战法 / 四论</b>；带「详情」的（成交额 Top ${(ETFD.details || []).length}）点开看 K 线与当日收盘情况。</p>
+    清单来源：${escT(ETFD.source || "")}；行情为腾讯批量快照。<b>ETF 不参与个股综合评分 / 战法 / 资金评分</b>；全部有行情的 ETF 均可点开看 K 线、副图、关键价位与四论（同一引擎在 ETF 日线上的参考计算）。规模 = 腾讯行情总市值（ETF 口径即基金规模）；溢价率 = 现价 / IOPV − 1，无 IOPV 的不进溢价榜。</p>
     <div class="searchbox"><input id="etfq" type="search" placeholder="搜索 ETF 名称或代码" autocomplete="off"></div>
-    <div id="etflist"><h2 class="sec">成交额榜 Top 100</h2>${top.map(etfCard).join("")}</div>`;
-  drawEtfSparks(top);
+    <div id="etflist">
+    ${etfBoardHtml("成交额榜", byAmt)}
+    ${etfBoardHtml("涨幅榜", byGain)}
+    ${etfBoardHtml("跌幅榜", byLoss)}
+    ${etfBoardHtml("规模榜", byMcap, r => fmt(r.mcap, 1) + "亿", "规模为腾讯行情总市值字段（亿元）；无该字段的 ETF 不入榜。")}
+    ${etfBoardHtml("溢价率榜", byPrem, r => `<span class="${cls(r.prem)}">${r.prem > 0 ? "+" : ""}${fmt(r.prem)}%</span>`, "溢价率 = 现价 / IOPV − 1（IOPV 为腾讯行情参考净值）；折价为负。")}
+    </div>`;
+  drawEtfSparks(shown);
   const inp = $("#etfq");
   if (inp) inp.addEventListener("input", () => {
     const q = inp.value.trim();
-    const hits = q ? rows.filter(r => r.n.includes(q) || r.c.includes(q)).slice(0, 100) : top;
-    $("#etflist").innerHTML = `<h2 class="sec">${q ? `搜索结果 ${hits.length} 只` : "成交额榜 Top 100"}</h2>` +
-      (hits.length ? hits.map(etfCard).join("") : '<p class="muted">没有匹配的 ETF。</p>');
+    const hits = q ? rows.filter(r => r.n.includes(q) || r.c.includes(q)).slice(0, 100) : byAmt;
+    $("#etflist").innerHTML = `<h2 class="sec">${q ? `搜索结果 ${hits.length} 只` : "成交额榜 Top 20"}</h2>` +
+      (hits.length ? hits.map((r, i) => etfCard(r, i)).join("") : '<p class="muted">没有匹配的 ETF。</p>');
     drawEtfSparks(hits);
   });
 }
 async function openEtfDetail(code){
-  etfCur = code;
-  curData = null;
+  etfCur = code; curKind = "etf"; cur = null; IDXCUR = null;
   switchView("detail");
   $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">加载 ETF 数据…</p>';
   try {
@@ -664,10 +706,11 @@ async function openEtfDetail(code){
     if (!r.ok) throw new Error("http " + r.status);
     renderEtfDetail(await r.json());
   } catch (e) {
-    $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">该 ETF 暂无详情数据（详情仅覆盖成交额 Top 30）。</p>';
+    $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">该 ETF 暂无详情数据（无行情或日线不足，未生成详情）。</p>';
   }
 }
 function renderEtfDetail(d){
+  curData = {k: d.chart};
   const q = d.quote || {}, ind = d.ind || {}, m = ind.macd || {};
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
@@ -684,12 +727,17 @@ function renderEtfDetail(d){
       <div class="cell"><div class="k">成交量(手)</div><div class="v">${q.vol == null ? "—" : (q.vol / 1e4).toFixed(1) + "万"}</div></div>
       <div class="cell"><div class="k">成交额</div><div class="v">${amtTxt(q.amount)}</div></div>
       <div class="cell"><div class="k">换手率</div><div class="v">${q.turnover == null ? "—" : fmt(q.turnover) + "%"}</div></div>
+      <div class="cell"><div class="k">规模（总市值）</div><div class="v">${q.mcap == null ? "—" : fmt(q.mcap, 1) + "亿"}</div></div>
+      <div class="cell"><div class="k">IOPV / 溢价率</div><div class="v">${q.iopv == null ? "—" : fmt(q.iopv, 3)}${q.prem == null ? "" : ` / <span class="${cls(q.prem)}">${q.prem > 0 ? "+" : ""}${fmt(q.prem)}%</span>`}</div></div>
     </div>
     <div style="height:10px"></div>
     <div class="box"><h3>K 线（近 ${d.chart ? d.chart.c.length : 0} 日 · MA5/10/20/60）</h3>
     <div class="kinfo" id="kinfo"></div>
     <canvas class="chart" id="kcv"></canvas>
-    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div></div>
+    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div>
+    <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div></div>
+    ${d.lvl ? lvlHtml(d) : ""}
+    ${d.th ? `<div class="box"><h3>四论研判（ETF 日线，参考）</h3>${thsHtml(d)}</div>` : ""}
     <div class="box"><h3>基础指标（日线）</h3>
       <div class="kv"><span class="k">MA5 / MA10</span><span class="val">${fmt(ind.ma5, 3)} / ${fmt(ind.ma10, 3)}</span></div>
       <div class="kv"><span class="k">MA20 / MA60</span><span class="val">${fmt(ind.ma20, 3)} / ${fmt(ind.ma60, 3)}</span></div>
@@ -697,7 +745,10 @@ function renderEtfDetail(d){
       <div class="kv"><span class="k">MACD 状态</span><span class="val">${escT(m.state || "—")}</span></div>
       <div class="kv"><span class="k">RSI(14)</span><span class="val">${ind.rsi14 ?? "—"} · ${escT(ind.rsi_state || "")}</span></div>
       <div class="muted" style="margin-top:6px;line-height:1.6">${escT(d.note || "")}</div></div>`;
-  const cv = $("#kcv"); if (cv && d.chart) setupKline(cv, d.chart);
+  SUBENABLED = true;
+  const cv = $("#kcv");
+  if (cv && d.chart) setupKline(cv, d.chart, {onSel: i => syncSubs(i)});
+  renderSubControls();
 }
 
 let searchTimer = null;
@@ -721,7 +772,8 @@ let KCH = {cv: null, k: null, sel: -1};
 const volTxt = v => v == null ? "—" : (v >= 1e8 ? (v / 1e8).toFixed(2) + "亿手" : (v >= 1e4 ? (v / 1e4).toFixed(1) + "万手" : v + "手"));
 function kIndexAt(cv, k, clientX){
   const n = k.c.length, r = cv.getBoundingClientRect();
-  const step = n > 1 ? (cv.clientWidth - KPR - 4) / (n - 1) : 0;
+  if (n <= 1) return 0;
+  const step = (cv.clientWidth - KPR - 4) / (n - 1);
   if (!step) return n - 1;
   const i = Math.round((clientX - r.left - 2) / step);
   return Math.max(0, Math.min(n - 1, i));
@@ -769,7 +821,8 @@ function drawKline(cv, k, sel){
   let mx = -1e9, mn = 1e9, vmx = 0;
   for (let i = 0; i < n; i++){ mx = Math.max(mx, k.h[i]); mn = Math.min(mn, k.l[i]); vmx = Math.max(vmx, k.v[i]); }
   const rg = (mx - mn) || 1; mn -= rg * .05; mx += rg * .05;
-  const X = i => i / (n - 1) * (W - padR - 4) + 2;
+  cv._g = {mn, mx, padT, priceH, H}; /* 筹码峰侧栏共用同一价格轴（ROUND5） */
+  const X = i => n > 1 ? i / (n - 1) * (W - padR - 4) + 2 : (W - padR) / 2;
   const Y = v => padT + (mx - v) / (mx - mn) * priceH;
   g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
   for (let f = 0; f <= 1; f += .25){
@@ -850,10 +903,18 @@ function loadSubKeys(){
   return ["macd"];
 }
 let SUBS = {keys: loadSubKeys(), blocks: []};
+let SUBENABLED = true; /* 副图开关：个股非日线周期时由 renderKChart 置 false */
 function saveSubKeys(){ try { localStorage.setItem("dw_subinds_v1", JSON.stringify(SUBS.keys)); } catch (e) {} }
 function renderSubControls(){
   const el = $("#subctl");
   if (!el || !curData || !curData.k) return;
+  if (!SUBENABLED) {
+    el.innerHTML = '<div class="muted" style="margin:8px 0 4px">副图指标仅日线周期可用（切回「日」显示）</div>';
+    const bx = $("#subs");
+    if (bx) bx.innerHTML = "";
+    SUBS.blocks = [];
+    return;
+  }
   el.innerHTML = `<div class="muted" style="margin:8px 0 4px">副图指标（点选开关，最多 4 个）</div>` +
     Object.keys(SUBCFG).map(key => {
       const on = SUBS.keys.includes(key);
@@ -944,86 +1005,324 @@ function drawSub(b, sel){
   }
 }
 
-/* ---------- 筹码峰（筹码分布，日线近似口径） ---------- */
-function chipsBoxHtml(s){
-  const ch = s.chips;
-  if (!ch || !ch.available)
-    return `<div class="box"><h3>筹码峰（筹码分布）</h3><div class="muted">${escT((ch && ch.note) || "筹码数据缺失")}</div></div>`;
-  return `<div class="box"><h3>筹码峰（筹码分布 · 近 ${ch.days} 日）</h3>
-    <canvas class="chart" id="chipcv"></canvas>
-    <div class="kv"><span class="k">当前价获利比例</span><span class="val" style="font-weight:700">${fmt(ch.profit_pct, 1)}%</span></div>
-    <div class="kv"><span class="k">平均成本</span><span class="val">${fmt(ch.avg_cost)}</span></div>
-    <div class="kv"><span class="k">90% 成本集中区</span><span class="val">${fmt(ch.zone90[0])} ~ ${fmt(ch.zone90[1])}</span></div>
-    <div class="kv"><span class="k">70% 成本集中区</span><span class="val">${fmt(ch.zone70[0])} ~ ${fmt(ch.zone70[1])}</span></div>
-    <div class="muted" style="margin-top:4px;line-height:1.6">红色 = 现价下方获利筹码，青色 = 上方套牢筹码；金线 = 当前价，白虚线 = 平均成本。${escT(ch.note || "")}</div></div>`;
+/* ---------- 筹码峰（前端重算 · 与构建端同一换手衰减模型，ROUND5） ----------
+   算法与 app/chips.py 的 chip_distribution 逐行同构：回溯窗口（≤250 日）
+   内逐日先按当日换手率衰减已有筹码，再把当日成交按三角分布注入当日
+   [low, high] 区间（峰值在 (开+高+低+收)/4，锁价日全注入一档，注入
+   总量 = 当日换手率）。数据源 = 详情 JSON 的 csrc（近 250 日 OHLC +
+   逐日换手率，与构建端同一 _turnover_series 口径），绝不用成交量冒充。
+   侧栏贴在 K 线图右侧、与主图共用同一价格轴（drawKline 导出的
+   cv._g 几何）；十字光标移到哪一天，就重算截至那一天的分布。 */
+function chipsAt(cs, end){
+  const B = 120, start = Math.max(0, end - 249), n = end - start + 1;
+  if (n < 20) return null;
+  let lo = Infinity, hi = -Infinity;
+  for (let i = start; i <= end; i++){ lo = Math.min(lo, cs.l[i]); hi = Math.max(hi, cs.h[i]); }
+  if (!(hi > lo && lo > 0)) return null;
+  const step = (hi - lo) / B, centers = new Float64Array(B);
+  for (let j = 0; j < B; j++) centers[j] = lo + (j + 0.5) * step;
+  const chips = new Float64Array(B);
+  const w = new Float64Array(B);
+  for (let i = start; i <= end; i++){
+    let t = cs.turn[i];
+    if (!(t > 0)) continue;
+    t = Math.min(t, 1);
+    for (let j = 0; j < B; j++) chips[j] *= (1 - t);
+    const o = cs.o[i], h = cs.h[i], lw = cs.l[i], c = cs.c[i];
+    if (h <= lw){
+      let j = Math.floor((c - lo) / step);
+      j = Math.max(0, Math.min(B - 1, j));
+      chips[j] += t;
+      continue;
+    }
+    const avg = (o + h + lw + c) / 4;
+    let s = 0;
+    for (let j = 0; j < B; j++){
+      const p = centers[j];
+      let x = p <= avg ? (p - lw) / Math.max(avg - lw, 1e-9)
+                       : (h - p) / Math.max(h - avg, 1e-9);
+      if (x < 0) x = 0;
+      w[j] = x; s += x;
+    }
+    if (s > 0) for (let j = 0; j < B; j++) chips[j] += t * w[j] / s;
+  }
+  let total = 0;
+  for (let j = 0; j < B; j++) total += chips[j];
+  if (!(total > 0)) return null;
+  const cur = cs.c[end];
+  let profit = 0, avgCost = 0;
+  const cum = new Float64Array(B);
+  for (let j = 0; j < B; j++){
+    const wgt = chips[j] / total;
+    if (centers[j] <= cur) profit += wgt;
+    avgCost += wgt * centers[j];
+    cum[j] = (j ? cum[j - 1] : 0) + wgt;
+  }
+  const pctPrice = p => {
+    let j = 0;
+    while (j < B && cum[j] < p) j++;
+    return centers[Math.min(j, B - 1)];
+  };
+  return {bins: Array.from(centers),
+          weights: Array.from(chips, x => x / total * 100),
+          step, current: cur,
+          profit_pct: Math.round(profit * 1000) / 10,
+          avg_cost: Math.round(avgCost * 100) / 100,
+          zone90: [pctPrice(0.05), pctPrice(0.95)],
+          zone70: [pctPrice(0.15), pctPrice(0.85)],
+          days: n};
 }
-function drawChips(ch){
-  const cv = $("#chipcv");
-  if (!cv || !ch || !ch.available) return;
-  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 220;
+function renderChipsPanel(){
+  const el = $("#kchips");
+  if (!el) return;
+  if (!DAILY_FAMILY.includes(KP.mode)) {
+    el.style.display = "none"; el.innerHTML = ""; return;
+  }
+  el.style.display = "";
+  el.innerHTML = `<div class="muted" style="font-size:11px;margin-bottom:2px">筹码峰 · 截至 <span id="chipdate">—</span></div>
+    <canvas id="chipcv" style="width:100%;display:block"></canvas>
+    <div id="chipstats" style="font-size:11px;line-height:1.75"></div>
+    <div class="muted" style="font-size:10px;line-height:1.5;margin-top:2px">换手衰减模型（日线近似口径，非 Level-2 真实筹码），随十字光标日期重算；红 = 获利筹码，青 = 套牢筹码，金线 = 截至日收盘，白虚线 = 平均成本</div>`;
+}
+function updateChips(dailyIdx){
+  const stats = $("#chipstats"), dateEl = $("#chipdate");
+  if (!stats || !curData) return;
+  const cs = curData.csrc, k = curData.k;
+  if (!cs || !cs.turn || !k) {
+    stats.innerHTML = '<span class="muted">逐日换手数据缺失（流通股本未取到），筹码峰不重算</span>';
+    return;
+  }
+  const end = cs.c.length - k.c.length + dailyIdx;
+  if (end < 19) {
+    stats.innerHTML = '<span class="muted">该日之前样本不足 20 日，筹码缺失</span>';
+    return;
+  }
+  const res = chipsAt(cs, end);
+  if (!res) { stats.innerHTML = '<span class="muted">筹码计算无结果</span>'; return; }
+  if (dateEl) dateEl.textContent = (cs.d && cs.d[end]) || "";
+  stats.innerHTML = `获利 <b>${fmt(res.profit_pct, 1)}%</b><br>均本 ${fmt(res.avg_cost)}<br>` +
+    `90%区 ${fmt(res.zone90[0])}~${fmt(res.zone90[1])}<br>70%区 ${fmt(res.zone70[0])}~${fmt(res.zone70[1])}`;
+  drawChipsSide(res);
+}
+function drawChipsSide(res){
+  const cv = $("#chipcv"), main = $("#kcv");
+  if (!cv || !main || !main._g) return;
+  const gm = main._g, mn = gm.mn, mx = gm.mx, padT = gm.padT, priceH = gm.priceH;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth || 112, H = 240;
   cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
   const g = cv.getContext("2d"); g.scale(dpr, dpr);
-  const bins = ch.bins, wts = ch.weights, n = bins.length, padR = KPR;
-  const mx = Math.max(...wts) || 1, bw = (W - padR) * 0.92;
-  const yOf = p => H - (p - bins[0]) / ((bins[n - 1] - bins[0]) || 1) * (H - 16) - 8;
-  const bh = Math.max(1, (H - 16) / n - 0.4);
-  for (let i = 0; i < n; i++){
-    g.fillStyle = bins[i] <= ch.current ? "rgba(239,83,80,.8)" : "rgba(38,166,154,.8)";
-    g.fillRect(0, yOf(bins[i]) - bh / 2, Math.max(0.6, wts[i] / mx * bw), bh);
+  const Y = v => padT + (mx - v) / (mx - mn) * priceH;
+  const bins = res.bins, wts = res.weights, n = bins.length;
+  const wmax = Math.max(...wts) || 1;
+  const bh = Math.max(1, priceH * (res.step / (mx - mn)) - 0.3);
+  for (let j = 0; j < n; j++){
+    const p = bins[j];
+    if (p < mn || p > mx) continue;
+    g.fillStyle = p <= res.current ? "rgba(239,83,80,.85)" : "rgba(38,166,154,.85)";
+    g.fillRect(0, Y(p) - bh / 2, Math.max(0.6, wts[j] / wmax * (W - 27)), bh);
   }
-  g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
-  [bins[n - 1], bins[Math.floor(n / 2)], bins[0]].forEach(p => g.fillText(fmt(p), W - padR + 4, yOf(p) + 3));
-  const line = (p, col, dash, label) => {
-    const y = yOf(p);
+  g.fillStyle = "#8b96a5"; g.font = "9px sans-serif";
+  g.fillText(fmt(mx), W - 25, padT + 8);
+  g.fillText(fmt(mn), W - 25, padT + priceH);
+  const line = (p, col, dash) => {
+    if (p < mn || p > mx) return;
+    const y = Y(p);
     g.strokeStyle = col; g.setLineDash(dash);
-    g.beginPath(); g.moveTo(0, y); g.lineTo(W - padR, y); g.stroke(); g.setLineDash([]);
-    g.fillStyle = col; g.fillText(label, 4, Math.max(9, y - 3));
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); g.setLineDash([]);
   };
-  line(ch.avg_cost, "#e6eaf0", [4, 3], "均本 " + fmt(ch.avg_cost));
-  line(ch.current, "#f0b90b", [], "现价 " + fmt(ch.current));
+  line(res.avg_cost, "#e6eaf0", [4, 3]);
+  line(res.current, "#f0b90b", []);
 }
 
-/* ---------- 分时 / 分钟图（tf/<代码>.json，五档切换） ----------
-   覆盖：主板综合评分 Top 100 ∪ 成交额 Top 50、非主板专区综合 Top 50 ∪
-   专区成交额 Top 50；分时档 = 当日分钟折线 + 量柱，
-   其余档 = 分钟 K 线蜡烛，十字线交互与日线一致（setupKline / 同款手势）。 */
-let TF = {data: null, tier: "minute", missing: false};
-const TF_TIERS = [["minute", "分时"], ["m5", "5分"], ["m15", "15分"], ["m30", "30分"], ["m60", "60分"]];
-function tfBoxHtml(){
-  return `<div class="box"><h3>分时 / 分钟图</h3><div id="tfbox"><div class="muted">分时数据加载中…</div></div>
-    <div class="muted" style="margin-top:4px;line-height:1.6">覆盖：主板综合评分 Top 100 ∪ 成交额 Top 50、非主板专区综合 Top 50 ∪ 专区成交额 Top 50。数据源：腾讯分钟线（分时 = 当日分钟线 minute/query；分钟 K = mkline，不复权口径），日构建给种子、盘中随快照通道刷新。手指按住滑动读数，抬手保留。</div></div>`;
-}
+/* ---------- 周期栏 + 分时/五日/分钟（ROUND5，同花顺式） ----------
+   常驻周期：分时、五日、日、周、月、年；分钟周期（5/10/30/60）收进
+   「分钟▾」弹出层。周/月/年由日线在前端按全日期（k.fd）聚合，年线
+   数据不足一年时有多少显示多少（图下注明根数）。
+   五日 = 近 5 个交易日分钟线拼接：免费源逐分钟 5 日不可得（腾讯
+   mkline m1 硬顶 320 根 ≈ 1.3 个交易日；新浪分钟接口已失效），故用
+   构建期已抓的真实 5 分钟 K 线（tf 的 m5，48 根/日）拼接，页面与
+   报告均如实标注「5 分钟采样」。10 分钟由 5 分钟线两根合并（源数据
+   真实）。分钟 K 为腾讯 mkline 不复权口径，覆盖范围同原分时框：
+   主板综合 Top 100 ∪ 成交额 Top 50、专区综合 Top 50 ∪ 专区成交额 Top 50。 */
+let TF = {data: null, missing: false};
+let KP = {mode: "day", minOpen: false};
+let curKind = null, IDXCUR = null;
+const TF_FAMILY = ["minute", "d5", "m5", "m10", "m30", "m60"];
+const DAILY_FAMILY = ["day", "week", "month", "year"];
 async function loadTf(plain){
-  TF = {data: null, tier: "minute", missing: false};
-  renderTfBox();
+  TF = {data: null, missing: false};
   try {
     const r = await fetch("tf/" + plain + ".json", {cache: "no-store"});
     if (!r.ok) throw new Error("http " + r.status);
     TF.data = await r.json();
-    if (!TF.data[TF.tier]) TF.tier = (TF_TIERS.map(t => t[0]).find(t => TF.data[t])) || "minute";
   } catch (e) { TF.missing = true; }
-  renderTfBox();
-}
-function setTfTier(t){
-  if (TF.data && TF.data[t]) { TF.tier = t; renderTfBox(); }
-}
-function renderTfBox(){
-  const box = $("#tfbox");
-  if (!box) return;
-  if (TF.missing) { box.innerHTML = '<div class="muted">该股不在分时覆盖范围（主板综合 Top 100 ∪ 成交额 Top 50 / 非主板专区综合 Top 50 ∪ 专区成交额 Top 50）。</div>'; return; }
-  if (!TF.data) { box.innerHTML = '<div class="muted">分时数据加载中…</div>'; return; }
-  const chips = TF_TIERS.map(([t, lb]) => {
-    const has = !!TF.data[t], on = TF.tier === t;
-    return `<span class="pill" style="cursor:${has ? "pointer" : "default"};opacity:${has ? 1 : 0.35};${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" ${has ? `onclick="setTfTier('${t}')"` : ""}>${lb}</span>`;
-  }).join("");
-  box.innerHTML = `<div style="margin-bottom:6px">${chips}</div><div class="kinfo" id="tfinfo"></div><canvas class="chart" id="tfcv"></canvas>`;
-  const cv = $("#tfcv");
-  if (!cv) return;
-  if (TF.tier === "minute") {
-    if (TF.data.minute) setupTfLine(cv, TF.data.minute);
-  } else if (TF.data[TF.tier]) {
-    setupKline(cv, TF.data[TF.tier], {info: $("#tfinfo")});
+  if (curKind === "stock" && curData) {
+    renderPerBar();
+    if (TF_FAMILY.includes(KP.mode)) renderKChart();
   }
+}
+function tfAvail(t){
+  if (!TF.data) return false;
+  if (t === "minute") return !!TF.data.minute;
+  if (t === "d5" || t === "m10") return !!(TF.data.m5 && TF.data.m5.c.length);
+  return !!TF.data[t];
+}
+function setPeriod(m){
+  KP.mode = m; KP.minOpen = false;
+  renderKChart();
+}
+function toggleMinPop(){ KP.minOpen = !KP.minOpen; renderPerBar(); }
+function renderPerBar(){
+  const el = $("#perbar");
+  if (!el) return;
+  const modes = [["minute", "分时"], ["d5", "五日"], ["day", "日"],
+                 ["week", "周"], ["month", "月"], ["year", "年"]];
+  const minModes = [["m5", "5分钟"], ["m10", "10分钟"], ["m30", "30分钟"],
+                    ["m60", "60分钟"]];
+  const pill = (m, lb) => {
+    const dis = TF_FAMILY.includes(m) && TF.data && !tfAvail(m);
+    const on = KP.mode === m;
+    return `<span class="pill" style="${dis ? "opacity:.35;" : ""}${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" ${dis ? "" : `onclick="setPeriod('${m}')"`}>${lb}</span>`;
+  };
+  el.innerHTML = modes.map(([m, lb]) => pill(m, lb)).join("") +
+    `<span class="pill" style="${TF_FAMILY.includes(KP.mode) && KP.mode !== "minute" && KP.mode !== "d5" ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="toggleMinPop()">分钟▾</span>` +
+    (KP.minOpen ? `<span class="perpop">${minModes.map(([m, lb]) => pill(m, lb)).join("")}</span>` : "");
+}
+function aggSeries(k, mode){
+  /* 周/月/年聚合：按 k.fd 全日期分组；返回 {k: 聚合序列, map: 每组末根
+     在日线中的下标}（map 供筹码峰按截至日重算）。 */
+  const keyOf = fd => {
+    if (mode === "month") return fd.slice(0, 7);
+    if (mode === "year") return fd.slice(0, 4);
+    const dt = new Date(fd + "T00:00:00");
+    const dow = (dt.getDay() + 6) % 7;
+    const thu = new Date(dt); thu.setDate(dt.getDate() - dow + 3);
+    const y0 = new Date(thu.getFullYear(), 0, 1);
+    const wk = Math.ceil(((thu - y0) / 864e5 + 1) / 7);
+    return thu.getFullYear() + "W" + wk;
+  };
+  const groups = [];
+  let curKey = null;
+  for (let i = 0; i < k.c.length; i++){
+    const key = keyOf(k.fd[i]);
+    if (key !== curKey) { groups.push([]); curKey = key; }
+    groups[groups.length - 1].push(i);
+  }
+  const out = {d: [], fd: [], o: [], h: [], l: [], c: [], v: []};
+  const map = [];
+  groups.forEach(g => {
+    const last = g[g.length - 1];
+    out.d.push(k.d[last]); out.fd.push(k.fd[last]);
+    out.o.push(k.o[g[0]]);
+    out.h.push(Math.max(...g.map(i => k.h[i])));
+    out.l.push(Math.min(...g.map(i => k.l[i])));
+    out.c.push(k.c[last]);
+    out.v.push(g.reduce((a, i) => a + k.v[i], 0));
+    map.push(last);
+  });
+  [5, 10, 20, 60].forEach(m => {
+    out["ma" + m] = out.c.map((_, i) => {
+      if (i < m - 1) return null;
+      let s = 0;
+      for (let j = i - m + 1; j <= i; j++) s += out.c[j];
+      return Math.round(s / m * 100) / 100;
+    });
+  });
+  return {k: out, map};
+}
+function aggM10(m5){
+  /* 10 分钟线：5 分钟线同日内两根合并（开/高/低/收/量按 K 线规则）。 */
+  const out = {d: [], o: [], h: [], l: [], c: [], v: []};
+  let i = 0;
+  while (i < m5.c.length){
+    const day = m5.d[i].slice(0, 5);
+    let j = i;
+    if (i + 1 < m5.c.length && m5.d[i + 1].slice(0, 5) === day) j = i + 1;
+    out.d.push(m5.d[j]); out.o.push(m5.o[i]);
+    out.h.push(Math.max(m5.h[i], m5.h[j]));
+    out.l.push(Math.min(m5.l[i], m5.l[j]));
+    out.c.push(m5.c[j]);
+    out.v.push(m5.v[i] + (j > i ? m5.v[j] : 0));
+    i = j + 1;
+  }
+  return out;
+}
+function fiveDayData(){
+  /* 五日拼接：tf.m5 按日分组取近 5 日；每段昨收取日线 k 中该日前一
+     交易日收盘（找不到则该段无昨收虚线）。 */
+  const m5 = TF.data && TF.data.m5;
+  if (!m5 || !m5.c.length) return null;
+  const days = [];
+  let curD = null;
+  m5.d.forEach((d, i) => {
+    const day = d.slice(0, 5);
+    if (day !== curD) { days.push([]); curD = day; }
+    days[days.length - 1].push(i);
+  });
+  const out = {t: [], c: [], v: [], prev: [], starts: [], labels: []};
+  const kd = curData && curData.k;
+  days.slice(-5).forEach(g => {
+    const dayLabel = m5.d[g[0]].slice(0, 5);
+    let prev = null;
+    if (kd && kd.fd) {
+      const di = kd.fd.findIndex(f => f.slice(5) === dayLabel);
+      if (di > 0) prev = kd.c[di - 1];
+    }
+    out.starts.push(out.c.length);
+    out.labels.push(dayLabel);
+    g.forEach(i => {
+      out.t.push(m5.d[i]); out.c.push(m5.c[i]); out.v.push(m5.v[i]);
+      out.prev.push(prev);
+    });
+  });
+  return out.c.length ? out : null;
+}
+function renderKChart(){
+  renderPerBar();
+  renderChipsPanel();
+  const area = $("#karea"), info = $("#kinfo"), note = $("#knote");
+  if (!area || !curData || !curData.k) return;
+  SUBENABLED = KP.mode === "day";
+  area.innerHTML = '<canvas class="chart" id="kcv"></canvas>';
+  const cv = $("#kcv");
+  const k = curData.k;
+  if (DAILY_FAMILY.includes(KP.mode)) {
+    const agg = KP.mode === "day"
+      ? {k, map: k.c.map((_, i) => i)} : aggSeries(k, KP.mode);
+    setupKline(cv, agg.k, {info, onSel: i => { syncSubs(i); updateChips(agg.map[i]); }});
+    updateChips(agg.map[agg.map.length - 1]);
+    if (note) note.textContent = KP.mode === "year"
+      ? `年线由日线聚合：共 ${agg.k.c.length} 根（日线 ${k.c.length} 日，不足一年有多少显示多少）。`
+      : KP.mode === "day"
+      ? "手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收；右侧筹码峰随光标日期重算。"
+      : "周/月/年线由日线在前端聚合；右侧筹码峰随光标按该根 K 线的截至日重算。副图指标仅日线周期可用。";
+  } else if (KP.mode === "minute") {
+    if (TF.missing) { if (info) info.innerHTML = "该股不在分时覆盖范围（主板综合 Top 100 ∪ 成交额 Top 50 / 非主板专区综合 Top 50 ∪ 专区成交额 Top 50）。"; }
+    else if (!TF.data) { if (info) info.innerHTML = "分时数据加载中…"; }
+    else if (TF.data.minute) setupTfLine(cv, TF.data.minute, info);
+    else if (info) info.innerHTML = "分时数据缺失。";
+    if (note) note.textContent = "分时 = 当日分钟线（腾讯 minute/query）。筹码峰为日线口径，分时/分钟周期不显示。";
+  } else if (KP.mode === "d5") {
+    if (TF.missing) { if (info) info.innerHTML = "该股不在分时覆盖范围（同分时）。"; }
+    else if (!TF.data) { if (info) info.innerHTML = "五日数据加载中…"; }
+    else {
+      const d5 = fiveDayData();
+      if (d5) setupD5(cv, d5, info);
+      else if (info) info.innerHTML = "五日数据缺失（5 分钟线未取到）。";
+    }
+    if (note) note.textContent = "五日 = 近 5 个交易日分钟线拼接。免费源逐分钟 5 日数据不可得（腾讯 m1 硬顶 320 根 ≈ 1.3 日），此处用真实 5 分钟 K 线（48 根/日）拼接，采样粒度 5 分钟，如实标注。";
+  } else {
+    if (TF.missing) { if (info) info.innerHTML = "该股不在分钟线覆盖范围（同分时）。"; }
+    else if (!TF.data) { if (info) info.innerHTML = "分钟数据加载中…"; }
+    else {
+      const series = KP.mode === "m10"
+        ? (TF.data.m5 ? aggM10(TF.data.m5) : null) : TF.data[KP.mode];
+      if (series) setupKline(cv, series, {info});
+      else if (info) info.innerHTML = "该分钟周期数据缺失。";
+    }
+    if (note) note.textContent = "分钟 K 线为腾讯 mkline 不复权口径（10 分钟由 5 分钟线两根合并），与日线前复权在除权日附近可能有小幅跳空。筹码峰为日线口径，此周期不显示。";
+  }
+  renderSubControls();
 }
 function drawTfLine(cv, m, sel){
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 200;
@@ -1034,7 +1333,7 @@ function drawTfLine(cv, m, sel){
   if (m.prev != null) { mx = Math.max(mx, m.prev); mn = Math.min(mn, m.prev); }
   const rg = (mx - mn) || 1; mn -= rg * .06; mx += rg * .06;
   const vmx = Math.max(...m.v, 1);
-  const X = i => i / (n - 1) * (W - padR - 4) + 2;
+  const X = i => n > 1 ? i / (n - 1) * (W - padR - 4) + 2 : (W - padR) / 2;
   const Y = v => 6 + (mx - v) / (mx - mn) * priceH;
   g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
   for (let f = 0; f <= 1; f += .5){
@@ -1076,22 +1375,103 @@ function drawTfLine(cv, m, sel){
     g.fillStyle = "#e6eaf0"; g.fillText(dt, dx + 3, H - 3);
   }
 }
-function setupTfLine(cv, m){
-  const info = $("#tfinfo");
-  const upd = i => {
-    drawTfLine(cv, m, i);
-    if (info) {
-      const chg = m.prev ? (m.c[i] - m.prev) / m.prev * 100 : null;
-      info.innerHTML = `<b>${m.t[i]}</b> 价 <b class="${cls(chg)}">${fmt(m.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
-        `<span class="muted">量 ${volTxt(m.v[i])} · 昨收 ${fmt(m.prev)}</span>`;
-    }
-  };
-  if (info) {
-    const i = m.c.length - 1, chg = m.prev ? (m.c[i] - m.prev) / m.prev * 100 : null;
+function setupTfLine(cv, m, infoEl){
+  const info = infoEl || $("#tfinfo");
+  const show = i => {
+    if (!info) return;
+    const chg = m.prev ? (m.c[i] - m.prev) / m.prev * 100 : null;
     info.innerHTML = `<b>${m.t[i]}</b> 价 <b class="${cls(chg)}">${fmt(m.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
       `<span class="muted">量 ${volTxt(m.v[i])} · 昨收 ${fmt(m.prev)}</span>`;
-  }
+  };
+  const upd = i => { drawTfLine(cv, m, i); show(i); };
+  show(m.c.length - 1);
   drawTfLine(cv, m, -1);
+  let scrub = false;
+  cv.addEventListener("pointerdown", e => {
+    scrub = true;
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    upd(kIndexAt(cv, {c: m.c}, e.clientX));
+    if (e.cancelable) e.preventDefault();
+  });
+  cv.addEventListener("pointermove", e => {
+    if (scrub || e.pointerType === "mouse") upd(kIndexAt(cv, {c: m.c}, e.clientX));
+  });
+  const end = () => { scrub = false; };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
+}
+function drawD5(cv, m, sel){
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 200;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const n = m.c.length, padR = KPR, volH = 30, priceH = H - volH - 18;
+  let mx = Math.max(...m.c), mn = Math.min(...m.c);
+  m.prev.forEach(p => { if (p != null) { mx = Math.max(mx, p); mn = Math.min(mn, p); } });
+  const rg = (mx - mn) || 1; mn -= rg * .06; mx += rg * .06;
+  const vmx = Math.max(...m.v, 1);
+  const X = i => n > 1 ? i / (n - 1) * (W - padR - 4) + 2 : (W - padR) / 2;
+  const Y = v => 6 + (mx - v) / (mx - mn) * priceH;
+  g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
+  for (let f = 0; f <= 1; f += .5){
+    const v = mn + (mx - mn) * f, y = Y(v);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W - padR, y); g.stroke();
+    g.fillText(v.toFixed(2), W - padR + 4, y + 3);
+  }
+  /* 每日昨收虚线（仅该日区段）+ 日分隔线 + 日期标签 */
+  m.starts.forEach((st, si) => {
+    const en = si + 1 < m.starts.length ? m.starts[si + 1] - 1 : n - 1;
+    const pv = m.prev[st];
+    if (pv != null) {
+      g.strokeStyle = "rgba(240,185,11,.45)"; g.setLineDash([4, 3]);
+      g.beginPath(); g.moveTo(X(st), Y(pv)); g.lineTo(X(en), Y(pv)); g.stroke(); g.setLineDash([]);
+    }
+    if (si > 0) {
+      g.strokeStyle = "rgba(139,150,165,.35)";
+      g.beginPath(); g.moveTo(X(st), 4); g.lineTo(X(st), H - 14); g.stroke();
+    }
+    g.fillStyle = "#8b96a5";
+    g.fillText(m.labels[si], X(st) + 1, H - 2);
+  });
+  const bw = Math.max(1, (W - padR) / n * .62);
+  for (let i = 0; i < n; i++){
+    const up = i === 0 ? true : m.c[i] >= m.c[i - 1];
+    g.fillStyle = up ? "#ef5350" : "#26a69a";
+    const vh = m.v[i] / vmx * volH;
+    g.fillRect(X(i) - bw / 2, H - 14 - vh, bw, vh);
+  }
+  g.beginPath(); g.strokeStyle = "#e6eaf0"; g.lineWidth = 1.2;
+  m.c.forEach((v, i) => { i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); });
+  g.stroke();
+  if (sel != null && sel >= 0 && sel < n){
+    const x = X(sel), yc = Y(m.c[sel]);
+    g.strokeStyle = "rgba(230,234,240,.28)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x, 4); g.lineTo(x, H - 14); g.stroke();
+    g.strokeStyle = "rgba(240,185,11,.75)"; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, yc); g.lineTo(W - padR, yc); g.stroke(); g.setLineDash([]);
+    g.fillStyle = "#f0b90b";
+    g.beginPath(); g.arc(x, yc, 2.2, 0, 7); g.fill();
+    g.fillRect(W - padR + 1, yc - 7, padR - 2, 14);
+    g.fillStyle = "#0b0e13"; g.font = "bold 10px sans-serif";
+    g.fillText(m.c[sel].toFixed(2), W - padR + 4, yc + 3);
+    g.font = "10px sans-serif";
+    const dt = m.t[sel], tw = g.measureText(dt).width + 6;
+    const dx = Math.max(0, Math.min(W - tw, x - tw / 2));
+    g.fillStyle = "#262e3b"; g.fillRect(dx, H - 13, tw, 12);
+    g.fillStyle = "#e6eaf0"; g.fillText(dt, dx + 3, H - 3);
+  }
+}
+function setupD5(cv, m, infoEl){
+  const info = infoEl;
+  const show = i => {
+    if (!info) return;
+    const pv = m.prev[i];
+    const chg = pv ? (m.c[i] - pv) / pv * 100 : null;
+    info.innerHTML = `<b>${m.t[i]}</b> 价 <b class="${cls(chg)}">${fmt(m.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
+      `<span class="muted">量 ${volTxt(m.v[i])} · 该日昨收 ${pv == null ? "—" : fmt(pv)}（5 分钟采样）</span>`;
+  };
+  const upd = i => { drawD5(cv, m, i); show(i); };
+  show(m.c.length - 1);
+  drawD5(cv, m, -1);
   let scrub = false;
   cv.addEventListener("pointerdown", e => {
     scrub = true;
@@ -1108,7 +1488,7 @@ function setupTfLine(cv, m){
 }
 
 async function openDetail(sym){
-  etfCur = null;
+  etfCur = null; IDXCUR = null; curKind = "stock";
   cur = sym; switchView("detail");
   $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">加载分析数据…</p>';
   try {
@@ -1120,61 +1500,51 @@ async function openDetail(sym){
   }
 }
 
-function renderDetail(){
-  const s = curData; if (!s) { $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>'; return; }
-  const sc = s.score;
-  const bar = (label, v, col) => `<div class="kv"><span class="k">${label}</span><span>${v}</span></div>
-    <div class="bar"><i style="width:${v}%;background:${col}"></i></div>`;
-  const pats = s.pats.length ? s.pats.map(p =>
-    `<span class="pill ${p.d > 0 ? "b" : (p.d < 0 ? "s" : "")}">${p.n}（${p.k}）</span>`).join("") : '<span class="muted">无显著形态命中</span>';
-  const strats = s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无战法命中</span>';
-  const ths = s.th.map(t => `<div class="th-item">${dirTxt(t.d)} <b>${t.k}</b><div class="t">${t.txt}</div>${t.x ? `<div class="t" style="color:var(--gold)">${t.x}</div>` : ""}</div>`).join("");
-  const capEv = (s.cap && s.cap.ev) ? s.cap.ev.map(x => `<div class="muted" style="line-height:1.6">${x}</div>`).join("") : "";
-  const capBlock = s.cap ? `<div class="box"><h3>资金证据（资金分 ${s.cap.sc ?? "缺失"}${s.cap.dir != null ? " · 方向 " + (s.cap.dir > 0 ? "偏多" : (s.cap.dir < 0 ? "偏空" : "中性")) : ""}）</h3>${capEv || '<div class="muted">暂无</div>'}</div>` : "";
-  const decBlock = (s.dec && s.dec.a) ? `<div class="box"><h3>量化决策（规则输出）</h3>
-    <div class="bigscore"><div class="n" style="font-size:30px;color:${s.dec.a === "买入" ? "#ef5350" : (s.dec.a === "回避" || s.dec.a === "减仓" ? "#26a69a" : "#f0b90b")}">${s.dec.a}</div>
-    <div class="grow" style="flex:1"><div>参考仓位档：<b>${s.dec.tier || "—"}</b> · 止损参考：<b>${fmt(s.dec.stop)}</b></div>
-    <div class="muted" style="margin-top:3px;line-height:1.6">触发条件：${s.dec.trg || "—"}</div>
-    ${(s.dec.flags || []).map(f => `<div style="color:#ef5350;font-size:12px;margin-top:2px">${f}</div>`).join("")}</div></div>
-    ${s.dec.plan ? `<div style="margin-top:8px;border-top:1px dashed #20262f;padding-top:8px">
-      <div class="kv"><span class="k">交易计划 · 方向</span><span class="val"><b>${escT(s.dec.plan.dir || "—")}</b>（仓位档 ${escT(s.dec.plan.tier || s.dec.tier || "—")}）</span></div>
-      <div class="kv"><span class="k">入场参考（${escT(s.dec.plan.eb || "")}）</span><span class="val">${fmt(s.dec.plan.entry)}</span></div>
-      <div class="kv"><span class="k">止损</span><span class="val">${fmt(s.dec.plan.stop)}</span></div>
-      <div class="kv"><span class="k">目标1 / 目标2</span><span class="val">${fmt(s.dec.plan.t1)} / ${fmt(s.dec.plan.t2)}</span></div>
-      <div class="muted" style="margin-top:3px">${escT(s.dec.plan.tb || "")}</div>
-      <div class="muted" style="margin-top:3px;line-height:1.6">${escT(s.dec.plan.pyr || "")}</div></div>` : ""}</div>` : "";
+/* ---------- 详情页共享区块（个股 / 指数 / ETF 同构复用） ---------- */
+function thsHtml(s){
+  return s.th.map(t => `<div class="th-item">${dirTxt(t.d)} <b>${t.k}</b><div class="t">${t.txt}</div>${t.x ? `<div class="t" style="color:var(--gold)">${t.x}</div>` : ""}</div>`).join("");
+}
+function lvlHtml(s){
   const sups = s.lvl.all_sup.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="down val">${fmt(x[1])}</span></div>`).join("");
   const ress = s.lvl.all_res.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="up val">${fmt(x[1])}</span></div>`).join("");
+  return `<div class="box"><h3>关键价位</h3>
+    <div class="kv"><span class="k">支撑 · ${s.lvl.sup.label}</span><span class="down val" style="font-weight:700">${fmt(s.lvl.sup.price)}</span></div>
+    <div class="kv"><span class="k">压力 · ${s.lvl.res.label}</span><span class="up val" style="font-weight:700">${fmt(s.lvl.res.price)}</span></div>
+    <div class="kv"><span class="k">止损参考</span><span class="val">${fmt(s.lvl.stop)}</span></div>
+    <div class="kv"><span class="k">目标参考</span><span class="val">${fmt(s.lvl.target)}</span></div>
+    ${sups}${ress}</div>`;
+}
+function indsHtml(s){
   const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>`).join("");
-  const esc = t => String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const anns = (s.announcements || []).map(a =>
-    `<div class="ref-item"><span class="dt">${esc(a.d)}</span>${a.u ? `<a href="${esc(a.u)}" target="_blank" rel="noopener">${esc(a.t)}</a>` : esc(a.t)}</div>`).join("");
-  const news = (s.news || []).map(n =>
-    `<div class="ref-item"><span class="dt">${esc(n.time)}${n.src ? " · " + esc(n.src) : ""}</span>${n.bullish ? '<span class="bulltag">利好</span>' : ""}<br>${n.u ? `<a href="${esc(n.u)}" target="_blank" rel="noopener">${esc(n.t)}</a>` : esc(n.t)}</div>`).join("");
-  const refBlock = (anns || news) ? `
-      <div class="muted" style="margin-bottom:2px">公司公告（最近 5 条）</div>${anns || '<div class="muted">暂无近期公告</div>'}
-      <div class="muted" style="margin:10px 0 2px">个股新闻（最近 5 条）</div>${news || '<div class="muted">暂无近期新闻（新闻仅覆盖评分榜 Top 150）</div>'}`
-    : '<div class="muted">暂无近期公告/新闻</div>';
+  return `<div class="box"><h3>指标状态</h3>${inds}</div>`;
+}
+function structHtml(s){
+  const st2 = s.struct || {};
+  const ladder = (st2.ladder || []).map(x => `<span class="pill">${x.k} · ${fmt(x.v)}</span>`).join("");
+  const swings = (st2.swings || []).map(x => `<div class="kv"><span class="k">${x.d} ${x.t === "H" ? "摆动高点" : "摆动低点"}</span><span class="val">${fmt(x.p)}</span></div>`).join("");
+  if (!ladder && !swings) return "";
+  return `<div class="box"><h3>结构理论（江恩阶梯 · 道氏摆动）</h3>
+    ${ladder ? `<div class="muted" style="margin-bottom:6px">江恩八分位阶梯（锚段 ${escT(st2.gann_anchor || "")}，0/8 与 8/8 为阶梯两端外推）</div><div style="line-height:2">${ladder}</div>
+    <div class="kv" style="margin-top:6px"><span class="k">九方图关键位</span><span class="val">压力 ${fmt(st2.sq9_res)} / 支撑 ${fmt(st2.sq9_sup)}</span></div>` : ""}
+    ${swings ? `<div class="muted" style="margin:${ladder ? "10px" : "0"} 0 4px">道氏摆动序列（近 8 个）· ${escT(st2.dow_state || "")}${st2.dow_phase ? " · " + escT(st2.dow_phase) : ""}${st2.dow_rev != null ? " · 反转确认价 " + fmt(st2.dow_rev) : ""}</div>${swings}` : ""}</div>`;
+}
+function chanpHtml(s){
   const cp = s.chan_precision;
+  if (!cp) return "";
   const zsTxt = z => z ? `中枢 ${fmt(z.low)} ~ ${fmt(z.high)}（中轴 ${fmt(z.mid)}）· ${z.begin} ~ ${z.end || "进行中"}${z.is_sure ? "" : " · 未确认"}` : "暂无中枢";
   const lvTxt = (lb, L) => {
     if (!L) return "";
     const bsps = (L.bsp_recent || []).map(b => `<div class="kv"><span class="k">${lb}买卖点</span><span class="val">${b.date} ${b.type_label} @${fmt(b.price)}</span></div>`).join("");
     return `<div class="kv"><span class="k">${lb}中枢</span><span class="val">${zsTxt(L.zs)}</span></div>${bsps}`;
   };
-  const chanpBlock = cp ? `<div class="box"><h3>缠论精算（chan.py 多级别）</h3>
+  return `<div class="box"><h3>缠论精算（chan.py 多级别）</h3>
     ${cp.available ? `<div class="muted" style="margin-bottom:6px;line-height:1.6">${cp.latest_summary || ""}</div>
     ${cp.divergence && cp.divergence.flag ? `<div style="color:var(--gold);font-size:12px;margin-bottom:6px">${cp.divergence.text}</div>` : ""}
     ${lvTxt("日线", cp.levels && cp.levels.day)}${lvTxt("30分钟", cp.levels && cp.levels.m30)}
     <div class="muted" style="margin-top:4px">独立证据段，不计入综合评分（全量计算，主板与非主板专区每只都有）</div>`
-    : `<div class="muted">${cp.note || "精算数据缺失"}</div>`}</div>` : "";
-  const st2 = s.struct || {};
-  const ladder = (st2.ladder || []).map(x => `<span class="pill">${x.k} · ${fmt(x.v)}</span>`).join("");
-  const swings = (st2.swings || []).map(x => `<div class="kv"><span class="k">${x.d} ${x.t === "H" ? "摆动高点" : "摆动低点"}</span><span class="val">${fmt(x.p)}</span></div>`).join("");
-  const structBlock = (ladder || swings) ? `<div class="box"><h3>结构理论（江恩阶梯 · 道氏摆动）</h3>
-    ${ladder ? `<div class="muted" style="margin-bottom:6px">江恩八分位阶梯（锚段 ${esc(st2.gann_anchor || "")}，0/8 与 8/8 为阶梯两端外推）</div><div style="line-height:2">${ladder}</div>
-    <div class="kv" style="margin-top:6px"><span class="k">九方图关键位</span><span class="val">压力 ${fmt(st2.sq9_res)} / 支撑 ${fmt(st2.sq9_sup)}</span></div>` : ""}
-    ${swings ? `<div class="muted" style="margin:${ladder ? "10px" : "0"} 0 4px">道氏摆动序列（近 8 个）· ${esc(st2.dow_state || "")}${st2.dow_phase ? " · " + esc(st2.dow_phase) : ""}${st2.dow_rev != null ? " · 反转确认价 " + fmt(st2.dow_rev) : ""}</div>${swings}` : ""}</div>` : "";
+    : `<div class="muted">${cp.note || "精算数据缺失"}</div>`}</div>`;
+}
+function gannHtml(s){
   const ge = s.ge || {};
   const radarSvg = dims => {
     const keys = [["price", "价格"], ["cycle", "周期"], ["pattern", "形态"], ["time", "时间"], ["volume", "量能"]];
@@ -1192,7 +1562,8 @@ function renderDetail(){
     }).join("");
     return `<svg viewBox="0 0 140 132" style="width:148px;flex:0 0 auto">${grid}<polygon points="${poly}" fill="rgba(240,185,11,.25)" stroke="#f0b90b" stroke-width="1.2"/>${labels}</svg>`;
   };
-  const gannBlock = ge.ok ? `<div class="box"><h3>江恩引擎（五维 · 信号流 · 规则验证）</h3>
+  if (!ge.ok) return `<div class="box"><h3>江恩引擎</h3><div class="muted">${escT(ge.note || "江恩引擎数据缺失")}</div></div>`;
+  return `<div class="box"><h3>江恩引擎（五维 · 信号流 · 规则验证）</h3>
     <div style="display:flex;gap:10px;align-items:center">${radarSvg(ge.dims || {})}
       <div class="grow" style="flex:1">
         ${[["价格", (ge.dims || {}).price], ["周期", (ge.dims || {}).cycle], ["形态", (ge.dims || {}).pattern], ["时间", (ge.dims || {}).time], ["量能", (ge.dims || {}).volume]].map(([lb2, v]) => `<div class="kv"><span class="k">${lb2}</span><span>${v ?? "—"}</span></div><div class="bar"><i style="width:${v || 0}%;background:${scoreColor(v || 0)}"></i></div>`).join("")}
@@ -1211,7 +1582,40 @@ function renderDetail(){
     <div class="muted" style="margin:10px 0 2px">角度线（锚点 ${escT((ge.ang || {}).anchor_date || "")} ${escT((ge.ang || {}).anchor_type || "")} @${fmt((ge.ang || {}).anchor_price)} · 单位价格 u=${fmt((ge.ang || {}).unit, 3)}/日）</div>
     <table class="mini"><tr><th>角度线</th><th>当前价位</th><th>位置</th></tr>
     ${((ge.ang || {}).lines || []).map(x => `<tr><td>${x.name}</td><td>${fmt(x.price)}</td><td>${escT(x.side)}</td></tr>`).join("")}</table>
-    </div>` : `<div class="box"><h3>江恩引擎</h3><div class="muted">${escT(ge.note || "江恩引擎数据缺失")}</div></div>`;
+    </div>`;
+}
+
+function renderDetail(){
+  const s = curData; if (!s) { $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>'; return; }
+  const sc = s.score;
+  const bar = (label, v, col) => `<div class="kv"><span class="k">${label}</span><span>${v}</span></div>
+    <div class="bar"><i style="width:${v}%;background:${col}"></i></div>`;
+  const pats = s.pats.length ? s.pats.map(p =>
+    `<span class="pill ${p.d > 0 ? "b" : (p.d < 0 ? "s" : "")}">${p.n}（${p.k}）</span>`).join("") : '<span class="muted">无显著形态命中</span>';
+  const strats = s.strats.length ? s.strats.map(x => `<span class="pill b">${x}</span>`).join("") : '<span class="muted">无战法命中</span>';
+  const capEv = (s.cap && s.cap.ev) ? s.cap.ev.map(x => `<div class="muted" style="line-height:1.6">${x}</div>`).join("") : "";
+  const capBlock = s.cap ? `<div class="box"><h3>资金证据（资金分 ${s.cap.sc ?? "缺失"}${s.cap.dir != null ? " · 方向 " + (s.cap.dir > 0 ? "偏多" : (s.cap.dir < 0 ? "偏空" : "中性")) : ""}）</h3>${capEv || '<div class="muted">暂无</div>'}</div>` : "";
+  const decBlock = (s.dec && s.dec.a) ? `<div class="box"><h3>量化决策（规则输出）</h3>
+    <div class="bigscore"><div class="n" style="font-size:30px;color:${s.dec.a === "买入" ? "#ef5350" : (s.dec.a === "回避" || s.dec.a === "减仓" ? "#26a69a" : "#f0b90b")}">${s.dec.a}</div>
+    <div class="grow" style="flex:1"><div>参考仓位档：<b>${s.dec.tier || "—"}</b> · 止损参考：<b>${fmt(s.dec.stop)}</b></div>
+    <div class="muted" style="margin-top:3px;line-height:1.6">触发条件：${s.dec.trg || "—"}</div>
+    ${(s.dec.flags || []).map(f => `<div style="color:#ef5350;font-size:12px;margin-top:2px">${f}</div>`).join("")}</div></div>
+    ${s.dec.plan ? `<div style="margin-top:8px;border-top:1px dashed #20262f;padding-top:8px">
+      <div class="kv"><span class="k">交易计划 · 方向</span><span class="val"><b>${escT(s.dec.plan.dir || "—")}</b>（仓位档 ${escT(s.dec.plan.tier || s.dec.tier || "—")}）</span></div>
+      <div class="kv"><span class="k">入场参考（${escT(s.dec.plan.eb || "")}）</span><span class="val">${fmt(s.dec.plan.entry)}</span></div>
+      <div class="kv"><span class="k">止损</span><span class="val">${fmt(s.dec.plan.stop)}</span></div>
+      <div class="kv"><span class="k">目标1 / 目标2</span><span class="val">${fmt(s.dec.plan.t1)} / ${fmt(s.dec.plan.t2)}</span></div>
+      <div class="muted" style="margin-top:3px">${escT(s.dec.plan.tb || "")}</div>
+      <div class="muted" style="margin-top:3px;line-height:1.6">${escT(s.dec.plan.pyr || "")}</div></div>` : ""}</div>` : "";
+  const esc = t => String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const anns = (s.announcements || []).map(a =>
+    `<div class="ref-item"><span class="dt">${esc(a.d)}</span>${a.u ? `<a href="${esc(a.u)}" target="_blank" rel="noopener">${esc(a.t)}</a>` : esc(a.t)}</div>`).join("");
+  const news = (s.news || []).map(n =>
+    `<div class="ref-item"><span class="dt">${esc(n.time)}${n.src ? " · " + esc(n.src) : ""}</span>${n.bullish ? '<span class="bulltag">利好</span>' : ""}<br>${n.u ? `<a href="${esc(n.u)}" target="_blank" rel="noopener">${esc(n.t)}</a>` : esc(n.t)}</div>`).join("");
+  const refBlock = (anns || news) ? `
+      <div class="muted" style="margin-bottom:2px">公司公告（最近 5 条）</div>${anns || '<div class="muted">暂无近期公告</div>'}
+      <div class="muted" style="margin:10px 0 2px">个股新闻（最近 5 条）</div>${news || '<div class="muted">暂无近期新闻（新闻仅覆盖评分榜 Top 150）</div>'}`
+    : '<div class="muted">暂无近期公告/新闻</div>';
   const stg = s.stg || {}, stgF = stg.f || {};
   const pct1 = v => v == null ? "—" : fmt(v * 100, 0) + "%";
   const stageBlock = `<div class="box"><h3>量价结构 · 主力阶段</h3>
@@ -1274,27 +1678,23 @@ function renderDetail(){
       <div style="margin-top:8px">${bar("形态分", sc.p, "#c586ff")}${bar("技术分", sc.t, "#4f8ff7")}${bar("理论分", sc.th, "#f0b90b")}${sc.cap != null ? bar("资金分", sc.cap, "#ef5350") : ""}</div>
       <div class="muted" style="margin-top:6px">共振投票：${Object.entries(s.res.voters).map(([k, v]) => `${k}${v > 0 ? "↑" : (v < 0 ? "↓" : "→")}`).join(" · ")}</div>
     </div>
-    <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60）</h3>
-    <div class="kinfo" id="kinfo"></div>
-    <canvas class="chart" id="kcv"></canvas>
-    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div>
-    <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div>
+    <div class="box"><h3>K 线图</h3>
+    <div class="perbar" id="perbar"></div>
+    <div class="krow"><div class="kmain">
+      <div class="kinfo" id="kinfo"></div>
+      <div id="karea"></div>
+      <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div>
+    </div><div class="kchips" id="kchips"></div></div>
+    <div class="muted" id="knote" style="margin-top:4px;line-height:1.6"></div>
     <div id="gannbox"></div></div>
-    ${chipsBoxHtml(s)}
-    ${tfBoxHtml()}
-    <div class="box"><h3>关键价位</h3>
-      <div class="kv"><span class="k">支撑 · ${s.lvl.sup.label}</span><span class="down val" style="font-weight:700">${fmt(s.lvl.sup.price)}</span></div>
-      <div class="kv"><span class="k">压力 · ${s.lvl.res.label}</span><span class="up val" style="font-weight:700">${fmt(s.lvl.res.price)}</span></div>
-      <div class="kv"><span class="k">止损参考</span><span class="val">${fmt(s.lvl.stop)}</span></div>
-      <div class="kv"><span class="k">目标参考</span><span class="val">${fmt(s.lvl.target)}</span></div>
-      ${sups}${ress}</div>
+    ${lvlHtml(s)}
     <div class="box"><h3>信号与战法</h3>
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
       <div class="muted" style="margin:8px 0 6px">战法命中</div>${strats}</div>
-    <div class="box"><h3>四论研判</h3>${ths}</div>
-    ${structBlock}
-    ${chanpBlock}
-    ${gannBlock}
+    <div class="box"><h3>四论研判</h3>${thsHtml(s)}</div>
+    ${structHtml(s)}
+    ${chanpHtml(s)}
+    ${gannHtml(s)}
     ${stageBlock}
     ${stratSigBlock}
     ${lhbBlock}
@@ -1303,12 +1703,75 @@ function renderDetail(){
     <div class="box"><h3>公告与新闻（参考）</h3>
       <div class="muted" style="margin-bottom:6px">仅供参考，不计入综合评分；新闻“利好”为标题关键词标记，非内容判断。</div>
       ${refBlock}</div>
-    <div class="box"><h3>指标状态</h3>${inds}</div>`;
+    ${indsHtml(s)}`;
+  KP = {mode: "day", minOpen: false};
+  renderKChart();
+  loadTf(s.plain);
+  initGann(s.k);
+}
+
+/* ---------- 指数详情（idxdata/<symbol>.json，ROUND5） ----------
+   与个股详情同套图表组件：日 K 蜡烛 + 副图 + 江恩工具 + 关键价位 +
+   四论 + 结构理论 + 缠论精算 + 江恩引擎 + 指标状态。资金/筹码/龙虎榜/
+   战法/综合评分不适用于指数，如实标注不硬凑。 */
+async function openIndexDetail(code){
+  curKind = "index"; IDXCUR = code; etfCur = null; cur = null;
+  switchView("detail");
+  $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">加载指数数据…</p>';
+  try {
+    const r = await fetch("idxdata/" + code + ".json");
+    if (!r.ok) throw new Error("http " + r.status);
+    curData = await r.json();
+    renderIndexDetail();
+  } catch (e) {
+    curData = null;
+    $("#v-detail").innerHTML = '<p class="muted" style="padding:16px 2px">该指数暂无详情数据（旧构建未生成指数详情，或该指数日线不足）。</p>';
+  }
+}
+function renderIndexDetail(){
+  const s = curData; if (!s) return;
+  const dg = s.diag || {};
+  $("#v-detail").innerHTML = `
+    <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
+      <span class="nm" style="font-size:19px">${escT(s.name)}</span><span class="muted">${escT(s.code)} · ${escT(s.date)}</span>
+      <span class="tag">指数</span></div>
+    <div style="display:flex;align-items:baseline;gap:10px;margin:0 2px 10px">
+      <span style="font-size:26px;font-weight:800" class="${cls(s.chg)}">${fmt(s.close)}</span>
+      <span class="chg ${cls(s.chg)}" style="font-size:15px">${sgn(s.chg)}</span>
+      <span class="muted">数据日期 ${escT(s.date)}</span></div>
+    <div class="grid">
+      <div class="cell"><div class="k">今开</div><div class="v">${fmt(s.open)}</div></div>
+      <div class="cell"><div class="k">最高</div><div class="v up">${fmt(s.high)}</div></div>
+      <div class="cell"><div class="k">最低</div><div class="v down">${fmt(s.low)}</div></div>
+      <div class="cell"><div class="k">成交量(手)</div><div class="v">${s.vol == null ? "—" : (s.vol / 1e4).toFixed(1) + "万"}</div></div>
+      <div class="cell"><div class="k">5日涨幅</div><div class="v ${cls(s.chg5)}">${sgn(s.chg5)}</div></div>
+      <div class="cell"><div class="k">20日涨幅</div><div class="v ${cls(s.chg20)}">${sgn(s.chg20)}</div></div>
+      <div class="cell"><div class="k">量比</div><div class="v">${dg.vol_ratio ?? "—"}</div></div>
+      <div class="cell"><div class="k">均线排列</div><div class="v" style="font-size:12px">${escT(dg.arrange || "—")}</div></div>
+    </div>
+    <div style="height:10px"></div>
+    ${dg.advice ? `<div class="box"><h3>指数诊断（规则生成）</h3>
+      <div style="line-height:1.7">建议：<b>${escT(dg.advice)}</b></div>
+      <div class="muted" style="line-height:1.7">量价：${escT(dg.vp_state || "—")} · 量分 ${dg.vol_score ?? "—"} · ${dg.above_ma60 ? "MA60 上方" : "MA60 下方"}${dg.ind_bull != null ? ` · 指标 多${dg.ind_bull}/空${dg.ind_bear}` : ""}</div>
+      <div style="margin-top:4px">${(dg.tags || []).map(t => `<span class="pill">${escT(t.name)}${t.dir > 0 ? " ▲多" : (t.dir < 0 ? " ▼空" : " ●")}</span>`).join("")}</div></div>` : ""}
+    <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60）</h3>
+    <div class="kinfo" id="kinfo"></div>
+    <canvas class="chart" id="kcv"></canvas>
+    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div>
+    <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div>
+    <div id="gannbox"></div></div>
+    ${lvlHtml(s)}
+    <div class="box"><h3>四论研判</h3>${thsHtml(s)}</div>
+    ${structHtml(s)}
+    ${chanpHtml(s)}
+    ${gannHtml(s)}
+    <div class="box"><h3>不适用模块</h3>
+      <div class="muted" style="line-height:1.7">资金证据 / 筹码峰 / 龙虎榜 / 战法命中 / 综合评分 / 量价阶段为个股概念，不适用于指数，未生成、未硬凑。理论与指标为同一引擎在指数日线上的计算。</div></div>
+    ${indsHtml(s)}`;
+  SUBENABLED = true;
   const cv = $("#kcv");
   if (cv && s.k) setupKline(cv, s.k, {onSel: i => syncSubs(i)});
   renderSubControls();
-  drawChips(s.chips);
-  loadTf(s.plain);
   initGann(s.k);
 }
 
@@ -1595,7 +2058,7 @@ async function loadMainIndex(first){
   D.search.forEach(e => { bySym[e.s] = e; byPlain[e.c] = e; });
   $("#total_n").textContent = D.stats.ok;
   $("#idxrow").innerHTML = D.indices.map(ix =>
-    `<div class="idx"><div class="nm">${ix.name}</div>
+    `<div class="idx" style="cursor:pointer" onclick="openIndexDetail('${ix.code}')" title="点开看指数详情"><div class="nm">${ix.name}</div>
      <div class="pr ${cls(ix.chg)}">${fmt(ix.close)} <span class="chg ${cls(ix.chg)}" style="font-size:11px">${sgn(ix.chg)}</span></div>
      <canvas data-spark="${ix.code}" style="width:84px;height:18px"></canvas></div>`).join("");
   D.indices.forEach(ix => {
@@ -1614,7 +2077,7 @@ async function loadMainIndex(first){
     switchView("home");
   }
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页含分时五档（覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板专区综合 Top 50 ∪ 专区成交额 Top 50）/ 筹码峰（日线近似口径）/ 副图自选（最多 4 框，与主图共享十字线）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 板块买卖点信号（双指标状态机 + 系统回测有效性面板，有效性不足会如实警示）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（二十二式白话卡 + 综合分构成公示）· 非主板专区：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，专区索引 xindex.json）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；五日为真实 5 分钟线拼接；覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板专区综合 Top 50 ∪ 专区成交额 Top 50）/ 筹码峰贴 K 线右侧随十字光标按截至日重算（日线换手衰减模型，非 Level-2）/ 副图自选（最多 4 框，与主图共享十字线）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金/筹码等个股概念如实标不适用）/ 分类榜单独立页签 / 盘中各榜 Top 20 / ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 20 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 板块买卖点信号（双指标状态机 + 系统回测有效性面板，有效性不足会如实警示）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（二十二式白话卡 + 综合分构成公示）· 非主板专区：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，专区索引 xindex.json）· 仅供研究，不构成投资建议`;
 }
 
 /* ---------- 全站一键刷新（侧边悬浮按钮）：重拉最新已发布数据 ----------
@@ -1654,7 +2117,8 @@ async function refreshAll(){
     stratLoaded = false;
     await loadStrat();
     if (curViewName() === "detail") {
-      if (etfCur) await openEtfDetail(etfCur);
+      if (curKind === "etf" && etfCur) await openEtfDetail(etfCur);
+      else if (curKind === "index" && IDXCUR) await openIndexDetail(IDXCUR);
       else if (cur) await openDetail(cur);
     }
     renderHome();

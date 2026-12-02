@@ -410,6 +410,14 @@ def _build_chart(data_mod, symbol: str) -> dict | None:
     df = data_mod.get_bars(symbol, count=CHART_DAYS + 80)
     if len(df) < 30:
         return None
+    return _chart_from_df(df)
+
+
+def _chart_from_df(df) -> dict | None:
+    """与 _build_chart 同结构的图表 payload，但直接吃 DataFrame
+    （指数详情用：北证50 等指数的日线不走 data.get_bars）。"""
+    if df is None or len(df) < 30:
+        return None
     df = df.reset_index(drop=True)
     ma = {n: df["close"].rolling(n).mean() for n in (5, 10, 20, 60)}
     tail = df.tail(CHART_DAYS)
@@ -420,12 +428,12 @@ def _build_chart(data_mod, symbol: str) -> dict | None:
 
     chart = {
         "d": [d.strftime("%m-%d") for d in tail["date"]],
+        "fd": [d.strftime("%Y-%m-%d") for d in tail["date"]],
         "o": [_r2(x) for x in tail["open"]], "h": [_r2(x) for x in tail["high"]],
         "l": [_r2(x) for x in tail["low"]], "c": [_r2(x) for x in tail["close"]],
         "v": [int(x) for x in tail["volume"]],
         "ma5": arr(ma[5]), "ma10": arr(ma[10]), "ma20": arr(ma[20]), "ma60": arr(ma[60]),
     }
-    # 副图指标序列（与上面 130 日窗口同 df 同尾部，天然对齐）
     try:
         from app.indicators import indicator_series
 
@@ -433,6 +441,135 @@ def _build_chart(data_mod, symbol: str) -> dict | None:
     except Exception:  # noqa: BLE001
         chart["ind"] = {}
     return chart
+
+
+def _shape_th(th: dict) -> list:
+    """四论列表整形（与 _process_one 的 rec["th"] 同结构）。"""
+    return [
+        {"k": "缠论", "d": th["chan"]["dir"], "txt": th["chan"].get("summary", ""),
+         "x": " · ".join(x for x in [
+             f"买卖点：{th['chan']['bsp']['type']}" if th["chan"].get("bsp") else "",
+             f"中枢 {th['chan']['zs']['zd']}~{th['chan']['zs']['zg']}" if th["chan"].get("zs") else ""] if x)},
+        {"k": "江恩", "d": th["gann"]["dir"], "txt": th["gann"].get("summary", ""),
+         "x": " · ".join(x for x in [
+             f"下一变盘窗口约 {th['gann']['next_window_date']}" if th["gann"].get("next_window_date") else "",
+             f"九方图关键位 压力 {th['gann']['sq9_key_resistance']} / 支撑 {th['gann']['sq9_key_support']}"
+             if th["gann"].get("sq9_key_resistance") or th["gann"].get("sq9_key_support") else ""] if x)},
+        {"k": "道氏", "d": th["dow"]["dir"], "txt": th["dow"].get("summary", "")},
+        {"k": "波浪", "d": th["wave"]["dir"], "txt": th["wave"].get("label", "")},
+    ]
+
+
+def _shape_ge(g: dict, close: float) -> dict:
+    """江恩引擎整形（与 _process_one 的 rec["ge"] 同结构）。"""
+    return {"ok": g.get("available", False),
+            "dims": g.get("dims"), "counts": g.get("counts"),
+            "sig": (g.get("signals") or [])[:8],
+            "stats": g.get("rule_stats") or [],
+            "conf": [{"price": cl.get("price"),
+                      "label": (("强" if cl.get("strong") else "")
+                                + cl.get("side", "")) if cl.get("side") in ("支撑", "阻力")
+                               else "现价汇集区",
+                      "count": cl.get("family_n"),
+                      "sources": cl.get("sources", []),
+                      "dist_pct": (round((cl["price"] / close - 1) * 100, 1)
+                                   if cl.get("price") and close else None)}
+                     for cl in (g.get("confluence") or {}).get("clusters", [])[:8]],
+            "tconf": [{"date": tc.get("date"), "hits": tc.get("count"),
+                       "windows": tc.get("from", []),
+                       "is_candidate": tc.get("candidate")}
+                      for tc in (g.get("time_confluence") or [])],
+            "ang": (lambda a: {"anchor_date": (a.get("anchor") or {}).get("date"),
+                               "anchor_type": {"H": "摆动高点", "L": "摆动低点"}.get((a.get("anchor") or {}).get("type"), ""),
+                               "anchor_price": (a.get("anchor") or {}).get("price"),
+                               "unit": a.get("unit_u"),
+                               "lines": [{"name": ln.get("name"),
+                                          "price": ln.get("price"),
+                                          "side": f"{ln.get('side', '')}·{ln.get('role', '')}"}
+                                         for ln in a.get("lines", [])]}
+                    )(g.get("angles") or {}),
+            "note": g.get("note", "")}
+
+
+def _build_index_details(out_dir: str, diag: dict) -> list[str]:
+    """指数详情（ROUND5）：idxdata/<symbol>.json，与个股详情同套图表引擎。
+
+    内容：日 K（130 日 + 副图序列）、四论、结构理论（江恩阶梯/道氏摆动）、
+    缠论精算、江恩引擎、关键价位、指标状态、诊断卡原文。资金/筹码/龙虎榜/
+    战法/综合评分不适用于指数，不生成、页面如实标注。返回成功 symbol 列表。
+    """
+    import os as _os
+
+    from app.index_diag import INDEX_LIST, _fetch as _idx_fetch
+    from app.indicators import compute_indicators
+    from app.scoring import key_levels
+    from app.theories import all_theories
+
+    ddir = _os.path.join(out_dir, "idxdata")
+    _os.makedirs(ddir, exist_ok=True)
+    cards = {c["code"]: c for c in diag.get("indices", [])}
+    ok: list[str] = []
+    for symbol, name in INDEX_LIST:
+        try:
+            df = _idx_fetch(symbol)
+            if df is None or len(df) < 65:
+                print(f"[warn] 指数详情 {symbol} 日线不足，跳过", flush=True)
+                continue
+            df = df.reset_index(drop=True)
+            th = all_theories(df)
+            lv = key_levels(df, th)
+            last, prev = df.iloc[-1], df.iloc[-2]
+            close = float(last["close"])
+            try:
+                from app.gann_engine import gann_engine as _ge
+
+                ge = _shape_ge(_ge(df, theories=th, levels=lv), close)
+            except Exception as e:  # noqa: BLE001
+                ge = {"ok": False, "note": f"江恩引擎异常：{str(e)[:80]}"}
+            try:
+                from app.chan_precision import chan_precision as _cp
+
+                cp = _cp(symbol)
+            except Exception as e:  # noqa: BLE001
+                cp = {"available": False,
+                      "note": f"精算调用失败：{str(e)[:80]}"}
+            inds = compute_indicators(df)
+            det = {
+                "code": symbol, "name": name, "is_index": True,
+                "date": last["date"].strftime("%Y-%m-%d"),
+                "close": _r2(close),
+                "chg": round((close / float(prev["close"]) - 1) * 100, 2),
+                "open": _r2(last["open"]), "high": _r2(last["high"]),
+                "low": _r2(last["low"]), "vol": int(last["volume"]),
+                "chg5": _pct(df["close"], 5), "chg20": _pct(df["close"], 20),
+                "k": _chart_from_df(df),
+                "th": _shape_th(th),
+                "struct": _build_struct({"theories": th}, df),
+                "chan_precision": cp,
+                "ge": ge,
+                "lvl": {"sup": lv["support"], "res": lv["resistance"],
+                        "stop": lv["stop_ref"], "target": lv["target_ref"],
+                        "rr": lv["risk_reward"],
+                        "all_sup": lv["all_supports"],
+                        "all_res": lv["all_resistances"]},
+                "inds": [{"n": i["name"], "f": i["family"], "d": i["dir"],
+                          "txt": i["text"]} for i in inds["list"]],
+                "diag": cards.get(symbol),
+                "note": "指数无个股资金/筹码/龙虎榜/战法/综合评分概念，相关"
+                        "模块不适用；理论与指标为同一引擎在指数日线上的计算",
+            }
+            if det["k"] is None:
+                continue
+            with open(_os.path.join(ddir, f"{symbol}.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump(det, f, ensure_ascii=False, separators=(",", ":"))
+            ok.append(symbol)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 指数详情 {symbol} 失败跳过：{str(e)[:100]}",
+                  flush=True)
+    print(f"[info] 指数详情 idxdata：{len(ok)}/{len(INDEX_LIST)} 个生成",
+          flush=True)
+    return ok
 
 
 # —— 失败/跳过分类：有代码但无交易数据的股票不是「失败」而是「跳过」 ——
@@ -600,6 +737,25 @@ def _process_one(symbol: str):
             "pg": sorted(groups), "sg": sigs, "fm": formulas, "tc": tac_names,
             "k": _build_chart(data_mod, symbol),
         }
+        # —— 筹码前端重算源（ROUND5）：近 250 日 OHLC + 逐日换手率（小数），
+        #    与 app.chips.chip_distribution 同一 _turnover_series 口径；前端
+        #    按十字光标日期用同一换手衰减三角分布算法重算筹码峰。取不到
+        #    换手序列（流通股本缺失）时为 None，前端如实标注不重算。
+        try:
+            from app.chips import _turnover_series as _ts_fn
+
+            _d250 = df.tail(250).reset_index(drop=True)
+            _ts = _ts_fn(_d250, symbol)
+            rec["csrc"] = None if _ts is None else {
+                "d": [d.strftime("%m-%d") for d in _d250["date"]],
+                "o": [_r2(x) for x in _d250["open"]],
+                "h": [_r2(x) for x in _d250["high"]],
+                "l": [_r2(x) for x in _d250["low"]],
+                "c": [_r2(x) for x in _d250["close"]],
+                "turn": [round(float(x), 4) for x in _ts],
+            }
+        except Exception:  # noqa: BLE001
+            rec["csrc"] = None
         if rec["k"] is None:
             return symbol, None, "K线不足"
         return symbol, rec, None
@@ -1459,6 +1615,14 @@ def main() -> None:
         print("[info] market.json 已生成（情绪/外围/板块资金/板块决策）", flush=True)
         # —— 超越轮独立文件：指数诊断卡 + 板块买卖点信号 ——
         if v2_market.get("index_diag"):
+            # —— ROUND5：指数详情页数据（idxdata/<symbol>.json）——
+            try:
+                v2_market["index_diag"]["details"] = _build_index_details(
+                    args.out, v2_market["index_diag"])
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] 指数详情构建失败（不中断）：{str(e)[:100]}",
+                      flush=True)
+                v2_market["index_diag"]["details"] = []
             with open(os.path.join(args.out, "indices.json"), "w",
                       encoding="utf-8") as f:
                 json.dump(v2_market["index_diag"], f,
@@ -1520,11 +1684,11 @@ def main() -> None:
                         "flat": sum(1 for r in rows if (r["pct"] or 0) == 0)},
             "limit_up": sum(1 for r in rows if (r["pct"] or 0) >= 9.7),
             "limit_down": sum(1 for r in rows if (r["pct"] or 0) <= -9.7),
-            "top_gainers": by_pct[:50], "top_losers": by_pct[-30:][::-1],
+            "top_gainers": by_pct[:20], "top_losers": by_pct[-20:][::-1],
             "top_amount": sorted((r for r in rows if r["amount"]),
-                                 key=lambda r: -r["amount"])[:50],
+                                 key=lambda r: -r["amount"])[:20],
             "top_turnover": [],
-            "sentiment": None, "news": [], "sector_funds": [],
+            "sentiment": None, "news": [], "news_jin10": [], "sector_funds": [],
             "seal_top": [], "seal_book": {}, "order_alerts": [],
             "order_book_note": "派生口径快照无五档盘口数据，封单榜以盘中快照为准",
         }
