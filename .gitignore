@@ -4,3 +4,4 @@ data/cache/
 *.pyc
 site/
 SITE-BUILD-REPORT.md
+NEWS-FEATURE-REPORT.md

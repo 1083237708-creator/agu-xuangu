@@ -70,6 +70,11 @@
   .pill.b{border-color:#6e2b28; color:#ff9d9a} .pill.s{border-color:#14524b; color:#7fd8cc}
   .th-item{padding:6px 0; border-bottom:1px dashed #20262f} .th-item:last-child{border:0}
   .th-item .t{line-height:1.5; color:#c9d2dd; margin-top:2px}
+  .ref-item{padding:6px 0; border-bottom:1px dashed #20262f} .ref-item:last-child{border:0}
+  .ref-item a{color:#c9d2dd; text-decoration:none; line-height:1.5}
+  .ref-item .dt{color:var(--sub); font-size:11px; margin-right:6px; white-space:nowrap}
+  .bulltag{display:inline-block; font-size:10px; padding:0 4px; border-radius:3px;
+    background:#6e2b28; color:#ff9d9a; margin-left:5px; vertical-align:1px; font-weight:700}
   .dir{font-weight:700; font-size:12px}
   canvas.chart{width:100%; display:block}
   footer{color:var(--sub); font-size:11px; text-align:center; padding:14px 16px 4px; line-height:1.6}
@@ -207,6 +212,15 @@ function renderDetail(){
   const sups = s.lvl.all_sup.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="down val">${fmt(x[1])}</span></div>`).join("");
   const ress = s.lvl.all_res.map(x => `<div class="kv"><span class="k">${x[0]}</span><span class="up val">${fmt(x[1])}</span></div>`).join("");
   const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>`).join("");
+  const esc = t => String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const anns = (s.announcements || []).map(a =>
+    `<div class="ref-item"><span class="dt">${esc(a.d)}</span>${a.u ? `<a href="${esc(a.u)}" target="_blank" rel="noopener">${esc(a.t)}</a>` : esc(a.t)}</div>`).join("");
+  const news = (s.news || []).map(n =>
+    `<div class="ref-item"><span class="dt">${esc(n.time)}${n.src ? " · " + esc(n.src) : ""}</span>${n.bullish ? '<span class="bulltag">利好</span>' : ""}<br>${n.u ? `<a href="${esc(n.u)}" target="_blank" rel="noopener">${esc(n.t)}</a>` : esc(n.t)}</div>`).join("");
+  const refBlock = (anns || news) ? `
+      <div class="muted" style="margin-bottom:2px">公司公告（最近 5 条）</div>${anns || '<div class="muted">暂无近期公告</div>'}
+      <div class="muted" style="margin:10px 0 2px">个股新闻（最近 5 条）</div>${news || '<div class="muted">暂无近期新闻（新闻仅覆盖评分榜 Top 150）</div>'}`
+    : '<div class="muted">暂无近期公告/新闻</div>';
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
       <span class="nm" style="font-size:19px">${s.name}</span><span class="muted">${s.plain} · ${s.date}</span>
@@ -245,6 +259,9 @@ function renderDetail(){
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
       <div class="muted" style="margin:8px 0 6px">战法命中</div>${strats}</div>
     <div class="box"><h3>四论研判</h3>${ths}</div>
+    <div class="box"><h3>公告与新闻（参考）</h3>
+      <div class="muted" style="margin-bottom:6px">仅供参考，不计入综合评分；新闻“利好”为标题关键词标记，非内容判断。</div>
+      ${refBlock}</div>
     <div class="box"><h3>指标状态</h3>${inds}</div>`;
   const cv = $("#kcv"); if (cv && s.k) drawKline(cv, s.k);
 }

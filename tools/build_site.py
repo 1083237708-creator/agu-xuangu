@@ -3,12 +3,17 @@
 范围：全部主板非 ST（tools/mainboard_codes.txt，3126 只）。
 产物：
   site/data/<6位代码>.json  每只股票一个独立文件（快照 + 130 日 K 线 +
-                            综合评分/三层分/共振/形态/战法/四论/关键价位）
+                            综合评分/三层分/共振/形态/战法/四论/关键价位 +
+                            announcements 公司公告 + news 个股新闻，仅参考、
+                            不计入综合评分）
   site/index.json           搜索索引（代码/名称/评分/现价/涨跌幅）+ 评分榜
                             Top 100 + 指数条数据
   site/index.html           搜索优先的手机单页站（模板 tools/site_index_template.html）
 
 多进程并行（进程数 = CPU 核数），单只失败跳过计数、不中断。
+公告走 AKShare 巨潮全市场接口（按日拉最近 5 天、按代码归组、每只留 5 条），
+带防陈旧护栏：最新公告日期距今 >10 天则判定数据源不可用、公告全部留空。
+新闻只覆盖评分榜 Top 150（AKShare 个股新闻，每只留 5 条，标题利好关键词标记）。
 数据为当日收盘后静态快照，非实时行情。
 
 用法：python tools/build_site.py [--out site] [--limit N] [--procs N]
@@ -19,7 +24,7 @@ import argparse
 import json
 import os
 import time
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from multiprocessing import Pool
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -30,6 +35,15 @@ sys.path.insert(0, ROOT)
 HOLDINGS = {"603278", "002820", "000889"}  # 大业股份 / 桂发祥 / 中嘉博创
 CHART_DAYS = 130
 CODES_FILE = os.path.join(ROOT, "tools", "mainboard_codes.txt")
+
+ANN_DAYS = 5        # 公告：回溯最近几个自然日
+ANN_KEEP = 5        # 每只股票保留公告条数
+ANN_STALE_DAYS = 10  # 公告源最新日期距今超过此天数 → 判定陈旧、不可用
+NEWS_TOP_N = 150    # 个股新闻只覆盖评分榜前 N 只
+NEWS_KEEP = 5       # 每只股票保留新闻条数
+# 新闻标题利好关键词（仅标题匹配，bullish 标记；非内容判断）
+BULLISH_KEYWORDS = ["中标", "签约", "增持", "回购", "预增", "扭亏",
+                    "获批", "订单", "合作", "分红"]
 
 INDICES = [
     ("sh000001", "上证指数"), ("sz399001", "深证成指"),
@@ -132,6 +146,95 @@ def _process_one(symbol: str):
         return symbol, None, str(e)[:120]
 
 
+def _fetch_announcements(want: set[str]):
+    """拉最近 ANN_DAYS 个自然日的全市场公告（AKShare 巨潮），按代码归组。
+
+    返回 (by_code, source_ok)：by_code[6位代码] = [{t 标题, d 日期, u 链接}]，
+    每只按日期倒序保留 ANN_KEEP 条。
+    防陈旧护栏：全部公告里最新日期距今 > ANN_STALE_DAYS 天 → 判定数据源
+    不可用（曾实测返回 2023 年陈旧样本），返回 ({}, False)，公告全部留空；
+    接口报错/无数据同理。任何异常都不中断构建。
+    """
+    import akshare as ak
+
+    today = date.today()
+    by_code: dict[str, list[dict]] = {}
+    latest: str | None = None
+    for back in range(ANN_DAYS):
+        day = today - timedelta(days=back)
+        try:
+            df = ak.stock_notice_report(symbol="全部", date=day.strftime("%Y%m%d"))
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 公告 {day} 拉取失败跳过：{str(e)[:100]}", flush=True)
+            continue
+        if df is None or len(df) == 0:
+            continue
+        for row in df.to_dict("records"):
+            d = str(row.get("公告日期", ""))[:10]
+            if len(d) == 10 and (latest is None or d > latest):
+                latest = d
+            code = str(row.get("代码", "")).strip().zfill(6)
+            if code not in want:
+                continue
+            by_code.setdefault(code, []).append({
+                "t": str(row.get("公告标题", "")),
+                "d": d,
+                "u": str(row.get("网址", "") or ""),
+            })
+    if latest is None:
+        print("[warn] 公告源无任何数据，announcements 全部留空", flush=True)
+        return {}, False
+    age = (today - datetime.strptime(latest, "%Y-%m-%d").date()).days
+    if age > ANN_STALE_DAYS:
+        print(f"[warn] 公告源疑似陈旧：最新日期 {latest}（距今 {age} 天 > "
+              f"{ANN_STALE_DAYS} 天），announcements 全部留空", flush=True)
+        return {}, False
+    for code in by_code:
+        by_code[code] = sorted(by_code[code], key=lambda x: x["d"],
+                               reverse=True)[:ANN_KEEP]
+    print(f"[info] 公告归组完成：{len(by_code)} 只有近期公告，"
+          f"源最新日期 {latest}（距今 {age} 天）", flush=True)
+    return by_code, True
+
+
+def _fetch_news(plain_codes: list[str]):
+    """评分榜 Top N 个股新闻（AKShare stock_news_em），顺序拉取。
+
+    返回 (by_code, elapsed_s)：by_code[6位代码] = [{t 标题, time 时间,
+    src 来源, u 链接, bullish 利好标题关键词标记}]，按时间倒序保留
+    NEWS_KEEP 条。单只失败跳过、不中断。
+    """
+    import akshare as ak
+
+    t0 = time.time()
+    by_code: dict[str, list[dict]] = {}
+    for code in plain_codes:
+        try:
+            df = ak.stock_news_em(symbol=code)
+        except Exception:  # noqa: BLE001
+            continue
+        if df is None or len(df) == 0:
+            continue
+        rows = df.to_dict("records")
+        rows.sort(key=lambda r: str(r.get("发布时间", "")), reverse=True)
+        items = []
+        for row in rows[:NEWS_KEEP]:
+            title = str(row.get("新闻标题", ""))
+            items.append({
+                "t": title,
+                "time": str(row.get("发布时间", ""))[:16],
+                "src": str(row.get("文章来源", "")),
+                "u": str(row.get("新闻链接", "") or ""),
+                "bullish": any(k in title for k in BULLISH_KEYWORDS),
+            })
+        if items:
+            by_code[code] = items
+    el = time.time() - t0
+    print(f"[info] 个股新闻完成：{len(by_code)}/{len(plain_codes)} 只有新闻，"
+          f"耗时 {el:.0f}s", flush=True)
+    return by_code, round(el, 1)
+
+
 def _build_index(data_mod, symbol: str, name: str) -> dict | None:
     df = data_mod.get_bars(symbol, count=60)
     if len(df) < 2:
@@ -196,6 +299,25 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001
             print(f"[warn] 指数 {sym} 失败跳过：{e}", flush=True)
 
+    # —— 参考信息：公司公告（全市场）+ 个股新闻（评分榜 Top N），不计入评分 ——
+    ann_map: dict[str, list[dict]] = {}
+    ann_ok = False
+    try:
+        ann_map, ann_ok = _fetch_announcements({e["c"] for e in search_idx})
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 公告步骤异常，announcements 留空：{str(e)[:120]}", flush=True)
+    top_news = [e["c"] for e in
+                sorted(search_idx, key=lambda x: -x["sc"])[:NEWS_TOP_N]]
+    news_map, news_secs = _fetch_news(top_news)
+    for e in search_idx:  # 回写进每只股票的 data/<code>.json
+        p = os.path.join(data_dir, f"{e['c']}.json")
+        with open(p, encoding="utf-8") as f:
+            rec = json.load(f)
+        rec["announcements"] = ann_map.get(e["c"], [])
+        rec["news"] = news_map.get(e["c"], [])
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
+
     top100 = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:100]]
     # data/<code>.json 以 symbol 为键供前端取用：索引里同时给 plain 与 symbol
     trade_date = ""
@@ -208,7 +330,11 @@ def main() -> None:
         "search": sorted(search_idx, key=lambda x: x["c"]),
         "stats": {"total": len(syms), "ok": len(search_idx), "failed": failed,
                   "elapsed_s": round(elapsed, 1),
-                  "per_stock_s": round(elapsed / max(len(syms), 1), 3)},
+                  "per_stock_s": round(elapsed / max(len(syms), 1), 3),
+                  "announcements_source_ok": ann_ok,
+                  "announcements_stocks": len(ann_map),
+                  "news_top_n": NEWS_TOP_N, "news_stocks": len(news_map),
+                  "news_elapsed_s": news_secs},
     }
     # trade_date 取任一成功个股文件的日期
     if search_idx:
