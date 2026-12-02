@@ -15,7 +15,7 @@ from .strategies import run_strategies
 from .theories import all_theories
 
 
-def analyze(code: str, count: int = 400) -> dict:
+def analyze(code: str, count: int = 400, with_chan_precision: bool = True) -> dict:
     symbol = data_mod.normalize(code)
     df = data_mod.get_bars(symbol, count=count)
     name = data_mod.get_name(symbol)
@@ -70,4 +70,14 @@ def analyze(code: str, count: int = 400) -> dict:
         "sentiment_hint": sentiment.get("posture"),
     }
     result["decision"] = decide(result)
+    # 缠论精算（chan.py 多级别联立）：独立证据段，不并入综合评分；
+    # 批量路径（选股池/建站全量）传 with_chan_precision=False 关闭，
+    # 建站只对评分榜 Top 100 后处理补算。
+    if with_chan_precision:
+        from .chan_precision import chan_precision as _chan_precision
+
+        result["chan_precision"] = _chan_precision(symbol)
+    else:
+        result["chan_precision"] = {"available": False,
+                                    "note": "批量路径未启用精算（缺失）"}
     return result

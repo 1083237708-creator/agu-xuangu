@@ -5,7 +5,9 @@
   site/data/<6位代码>.json  每只股票一个独立文件（快照 + 130 日 K 线 +
                             综合评分/三层分/共振/形态/战法/四论/关键价位 +
                             announcements 公司公告 + news 个股新闻，仅参考、
-                            不计入综合评分）
+                            不计入综合评分；评分榜 Top 100 另有
+                            chan_precision 缠论精算段，chan.py 多级别联立，
+                            同样不计入综合评分）
   site/index.json           搜索索引（代码/名称/评分/现价/涨跌幅）+ 评分榜
                             Top 100 + 指数条数据
   site/index.html           搜索优先的手机单页站（模板 tools/site_index_template.html）
@@ -104,7 +106,7 @@ def _process_one(symbol: str):
         from app import data as data_mod
         from app.analyze import analyze
 
-        r = analyze(symbol, count=260)
+        r = analyze(symbol, count=260, with_chan_precision=False)
         df = data_mod.get_bars(symbol, count=260)
         last = df.iloc[-1]
         th = r["theories"]
@@ -164,6 +166,19 @@ def _process_one(symbol: str):
         return symbol, rec, None
     except Exception as e:  # noqa: BLE001
         return symbol, None, str(e)[:120]
+
+
+def _chan_one(symbol: str):
+    """worker：单只缠论精算（子进程调 chan.py），返回 (symbol, 精算 dict)。
+
+    异常一律吞掉返回缺失标注，不中断建站。
+    """
+    try:
+        from app.chan_precision import chan_precision
+
+        return symbol, chan_precision(symbol, use_cache=False)
+    except Exception as e:  # noqa: BLE001
+        return symbol, {"available": False, "note": f"精算异常：{str(e)[:80]}"}
 
 
 def _fetch_announcements(want: set[str]):
@@ -369,6 +384,34 @@ def main() -> None:
             json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
 
     top100 = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:100]]
+
+    # —— 缠论精算（chan.py 多级别联立）：只对评分榜 Top 100 后处理，写入各自
+    #    data/<code>.json 的 chan_precision（全市场 3126 只逐只跑太慢，不做）。
+    #    子进程隔离调用 chanpy 环境；本机未部署（如 GitHub Actions）时整段
+    #    跳过、前端显示缺失，不中断构建。
+    chan_ok = 0
+    try:
+        from app.chan_precision import chan_env_available
+
+        if chan_env_available():
+            plain_of = {e["s"]: e["c"] for e in search_idx}
+            with Pool(min(4, args.procs)) as pool:
+                for symbol, cp in pool.imap_unordered(_chan_one, top100):
+                    p = os.path.join(data_dir, f"{plain_of[symbol]}.json")
+                    with open(p, encoding="utf-8") as f:
+                        rec = json.load(f)
+                    rec["chan_precision"] = cp
+                    with open(p, "w", encoding="utf-8") as f:
+                        json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
+                    if cp.get("available"):
+                        chan_ok += 1
+            print(f"[info] 缠论精算完成：Top 100 中 {chan_ok} 只可用", flush=True)
+        else:
+            print("[warn] chan.py 环境未部署，跳过缠论精算（站点显示缺失）",
+                  flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 缠论精算步骤异常（不中断）：{str(e)[:120]}", flush=True)
+
     # data/<code>.json 以 symbol 为键供前端取用：索引里同时给 plain 与 symbol
     trade_date = ""
     elapsed = time.time() - t0
@@ -384,7 +427,8 @@ def main() -> None:
                   "announcements_source_ok": ann_ok,
                   "announcements_stocks": len(ann_map),
                   "news_top_n": NEWS_TOP_N, "news_stocks": len(news_map),
-                  "news_elapsed_s": news_secs},
+                  "news_elapsed_s": news_secs,
+                  "chan_precision_stocks": chan_ok},
     }
     # trade_date 取任一成功个股文件的日期
     if search_idx:

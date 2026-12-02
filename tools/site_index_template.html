@@ -329,6 +329,19 @@ function renderDetail(){
       <div class="muted" style="margin-bottom:2px">公司公告（最近 5 条）</div>${anns || '<div class="muted">暂无近期公告</div>'}
       <div class="muted" style="margin:10px 0 2px">个股新闻（最近 5 条）</div>${news || '<div class="muted">暂无近期新闻（新闻仅覆盖评分榜 Top 150）</div>'}`
     : '<div class="muted">暂无近期公告/新闻</div>';
+  const cp = s.chan_precision;
+  const zsTxt = z => z ? `中枢 ${fmt(z.low)} ~ ${fmt(z.high)}（中轴 ${fmt(z.mid)}）· ${z.begin} ~ ${z.end || "进行中"}${z.is_sure ? "" : " · 未确认"}` : "暂无中枢";
+  const lvTxt = (lb, L) => {
+    if (!L) return "";
+    const bsps = (L.bsp_recent || []).map(b => `<div class="kv"><span class="k">${lb}买卖点</span><span class="val">${b.date} ${b.type_label} @${fmt(b.price)}</span></div>`).join("");
+    return `<div class="kv"><span class="k">${lb}中枢</span><span class="val">${zsTxt(L.zs)}</span></div>${bsps}`;
+  };
+  const chanpBlock = cp ? `<div class="box"><h3>缠论精算（chan.py 多级别）</h3>
+    ${cp.available ? `<div class="muted" style="margin-bottom:6px;line-height:1.6">${cp.latest_summary || ""}</div>
+    ${cp.divergence && cp.divergence.flag ? `<div style="color:var(--gold);font-size:12px;margin-bottom:6px">${cp.divergence.text}</div>` : ""}
+    ${lvTxt("日线", cp.levels && cp.levels.day)}${lvTxt("30分钟", cp.levels && cp.levels.m30)}
+    <div class="muted" style="margin-top:4px">独立证据段，不计入综合评分（仅评分榜 Top 100 计算）</div>`
+    : `<div class="muted">${cp.note || "精算数据缺失"}</div>`}</div>` : "";
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
       <span class="nm" style="font-size:19px">${s.name}</span><span class="muted">${s.plain} · ${s.date}</span>
@@ -367,6 +380,7 @@ function renderDetail(){
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
       <div class="muted" style="margin:8px 0 6px">战法命中</div>${strats}</div>
     <div class="box"><h3>四论研判</h3>${ths}</div>
+    ${chanpBlock}
     ${capBlock}
     ${decBlock}
     <div class="box"><h3>公告与新闻（参考）</h3>

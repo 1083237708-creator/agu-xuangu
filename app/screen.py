@@ -80,7 +80,7 @@ def screen(top_n: int = 80, result_n: int = 20, strategy_filter: str | None = No
     results = []
     for item in pool:
         try:
-            r = analyze(item["code"], count=260)
+            r = analyze(item["code"], count=260, with_chan_precision=False)
         except Exception:
             continue
         if strategy_filter and strategy_filter not in r["strategies"]["hits"]:
@@ -102,7 +102,7 @@ def screen_patterns(top_n: int = 80, per_group: int = 10) -> dict:
     groups: dict[str, list[dict]] = {g: [] for g in PATTERN_GROUPS}
     for item in pool:
         try:
-            r = analyze(item["code"], count=260)
+            r = analyze(item["code"], count=260, with_chan_precision=False)
         except Exception:
             continue
         base = {"code": r["code"], "name": r["name"], "close": r["close"],
