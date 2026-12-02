@@ -55,12 +55,28 @@ def _tencent_kline(symbol: str, count: int = 400) -> pd.DataFrame:
 def _akshare_kline(symbol: str, count: int = 400) -> pd.DataFrame:
     import akshare as ak
 
+    _cols = ["date", "open", "close", "high", "low", "volume"]
     if symbol in ("sh000001", "sh000016", "sh000300", "sh000905", "sz399001", "sz399006"):
-        raw = ak.stock_zh_index_daily(symbol=symbol)
-        df = raw[["date", "open", "close", "high", "low", "volume"]].copy()
+        try:
+            raw = ak.stock_zh_index_daily(symbol=symbol)
+        except KeyError:
+            return pd.DataFrame(columns=_cols)
+        if raw is None or len(raw) == 0:
+            # 无数据（如从未上市交易的空壳代码）：返回带列名的空表，
+            # 由 get_bars 统一抛「数据不足（0 根）」，不要在这里 KeyError
+            return pd.DataFrame(columns=_cols)
+        df = raw[_cols].copy()
     else:
         # akshare >=1.20.46：stock_zh_a_daily 已更名为 stock_zh_a_hist_sina（新浪源，中文列名）
-        raw = ak.stock_zh_a_hist_sina(symbol=symbol, adjust="qfq")
+        try:
+            raw = ak.stock_zh_a_hist_sina(symbol=symbol, adjust="qfq")
+        except KeyError:
+            # akshare 内部解析新浪空响应（空壳代码无任何历史数据）时以
+            # KeyError('date') 失败；归一化为 0 根空表，交 get_bars 收口
+            return pd.DataFrame(columns=_cols)
+        if raw is None or len(raw) == 0:
+            # 同上：空壳代码新浪返回空响应，归一化为 0 根空表
+            return pd.DataFrame(columns=_cols)
         rename = {"日期": "date", "开盘": "open", "收盘": "close", "最高": "high",
                   "最低": "low", "成交量": "volume"}
         raw = raw.rename(columns=rename)

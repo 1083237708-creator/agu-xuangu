@@ -20,6 +20,13 @@
 数据护栏：解析到的股票 < MIN_COUNT（默认 2000）只 → 报错退出、不写文件，
 避免把残缺快照部署上线。
 
+专区同等待遇（ZONE-PARITY）：基底站点带 xindex.json 时，同一轮再生成
+专区快照 xintraday.json（与 intraday.json 同结构、专区单独统计：创业板/
+科创板涨跌停按 ±20% 判定、主板 ST 按 ±5%，阈值=限值-0.3，与主板 9.7
+同口径），并按「专区综合 Top50 ∪ 专区成交额 Top50」刷新专区分时 tf/
+（与日构建种子同一覆盖）。专区整段失败只跳过、保留上一版，绝不影响
+主板快照。日构建（build_site）也会各产一份收盘口径的专区快照。
+
 用法：python tools/build_intraday.py [--out site] [--min-count 2000]
 可被 build_site.py import：build_snapshot() 返回 dict，write_snapshot() 落盘。
 """
@@ -430,6 +437,236 @@ def write_snapshot(snap: dict, path: str) -> None:
         json.dump(snap, f, ensure_ascii=False, separators=(",", ":"))
 
 
+# ================= 专区快照（创业板/科创板/ST，与主板同等待遇） =================
+
+def _zone_limit_pct(code: str, bd: str | None) -> float:
+    """专区涨跌停判定阈值（%）：创业板/科创板 ±20%（含其 ST，2019/2020
+    改革后 ST 与所在板块同限值），主板 ST ±5%，其余 ±10%。
+    阈值 = 限值 - 0.3，与主板 LIMIT_PCT=9.7 同口径。"""
+    if code.startswith(("688", "300", "301")):
+        return 19.7
+    if bd == "st":
+        return 4.7
+    return LIMIT_PCT
+
+
+ZONE_CALIBER = (
+    "非主板专区口径：创业板/科创板涨跌停按 ±20% 判定（其 ST 同为 ±20%），"
+    "主板 ST 按 ±5%，阈值=限值-0.3（与主板 9.7 口径一致）；"
+    "封单额=买一价×买一量×100（腾讯五档快照近似，免费源无逐笔 Level-2）")
+
+
+def load_zone_entries(out_dir: str) -> list[dict]:
+    """从基底站点的 xindex.json 读专区名单：[{c 6位代码, s 带前缀, bd}]。
+
+    文件缺失/损坏返回 []（专区整段跳过，不影响主板快照）。"""
+    try:
+        with open(os.path.join(out_dir, "xindex.json"),
+                  encoding="utf-8") as f:
+            xi = json.load(f) or {}
+    except Exception:  # noqa: BLE001
+        return []
+    out: list[dict] = []
+    for e in xi.get("search") or []:
+        if e.get("c") and e.get("s") and e.get("bd"):
+            out.append({"c": e["c"], "s": e["s"], "bd": e["bd"]})
+    return out
+
+
+def assemble_zone_snapshot(rows: list[dict], seal_book: dict,
+                           seal_rows: list[dict],
+                           order_alerts: list[dict],
+                           mode: str | None = None) -> dict:
+    """把专区行情行组装成与 intraday.json 同结构的快照 dict（纯函数，
+    盘中实时口径与日构建派生口径共用）。rows 每条须含 bd 字段。"""
+    now_cst = datetime.now(CST)
+    if mode is None:
+        mode = "close" if (now_cst.hour * 60 + now_cst.minute) >= 15 * 60 \
+            else "live"
+    up = sum(1 for r in rows if r["pct"] > 0)
+    down = sum(1 for r in rows if r["pct"] < 0)
+    boards: dict[str, dict] = {}
+    for bd in ("cyb", "kcb", "st"):
+        br = [r for r in rows if r.get("bd") == bd]
+        if not br:
+            continue
+        lim = _zone_limit_pct(br[0]["c"], bd)
+        boards[bd] = {
+            "total": len(br),
+            "up": sum(1 for r in br if r["pct"] > 0),
+            "down": sum(1 for r in br if r["pct"] < 0),
+            "flat": sum(1 for r in br if r["pct"] == 0),
+            "limit_up": sum(1 for r in br if r["pct"] >= lim),
+            "limit_down": sum(1 for r in br if r["pct"] <= -lim),
+        }
+    by_pct = sorted(rows, key=lambda r: -r["pct"])
+    return {
+        "generated_at": now_cst.strftime("%Y-%m-%d %H:%M:%S"),
+        "mode": mode,
+        "universe": "expansion",
+        "breadth": {"total": len(rows), "up": up, "down": down,
+                    "flat": len(rows) - up - down},
+        "boards": boards,
+        "limit_up": sum(1 for r in rows
+                        if r["pct"] >= _zone_limit_pct(r["c"], r.get("bd"))),
+        "limit_down": sum(1 for r in rows
+                          if r["pct"] <= -_zone_limit_pct(r["c"],
+                                                          r.get("bd"))),
+        "top_gainers": by_pct[:50],
+        "top_losers": by_pct[-30:][::-1],
+        "top_amount": sorted((r for r in rows if r["amount"] is not None),
+                             key=lambda r: -r["amount"])[:50],
+        "top_turnover": sorted((r for r in rows
+                                if r["turnover"] is not None),
+                               key=lambda r: -r["turnover"])[:30],
+        "seal_top": seal_rows[:20],
+        "seal_book": seal_book,
+        "order_alerts": order_alerts,
+        "caliber": ZONE_CALIBER,
+        "order_book_note": ("盘口口径：腾讯五档快照（买一价/买一量）+内外盘"
+                            "字段；免费源无逐笔 Level-2，封单额=买一价×"
+                            "买一量×100，为快照近似"),
+    }
+
+
+def build_zone_snapshot(entries: list[dict],
+                        prev_seal: dict | None = None) -> dict:
+    """拉专区全量行情组装快照（与 build_snapshot 同构，专区单独统计）。
+
+    解析数不足护栏（min(1000, max(100, 名单数//2))）时抛 RuntimeError，
+    调用方据此跳过写文件、保留上一版。prev_seal 用法同主板（封单骤减）。"""
+    symbols = [e["s"] for e in entries]
+    t0 = time.time()
+    quotes = fetch_quotes(symbols)
+    rows: list[dict] = []
+    seal_book: dict[str, int] = {}
+    seal_rows: list[dict] = []
+    name_by_code: dict[str, str] = {}
+    for e in entries:
+        sym = e["s"]
+        p = quotes.get(sym)
+        if not p:
+            continue
+        price = _f(p[3])
+        if price is None or price <= 0:  # 停牌/无成交
+            continue
+        pct = _f(p[32])
+        if pct is None:
+            continue
+        amt_wan = _f(p[37])
+        code = sym[2:]
+        rows.append({
+            "c": code, "s": sym, "n": p[1], "p": round(price, 2),
+            "pct": round(pct, 2),
+            "amount": int(amt_wan * 10000) if amt_wan is not None else None,
+            "turnover": _f(p[38]), "bd": e["bd"],
+        })
+        name_by_code[code] = p[1]
+        if pct >= _zone_limit_pct(code, e["bd"]):
+            b1p, b1v = _f(p[9]), _f(p[10])
+            if b1p and b1v:
+                seal_amt = int(b1p * b1v * 100)
+                seal_book[code] = seal_amt
+                seal_rows.append({"c": code, "s": sym, "n": p[1],
+                                  "p": round(price, 2), "pct": round(pct, 2),
+                                  "seal_vol": int(b1v), "seal_amt": seal_amt,
+                                  "bd": e["bd"]})
+    seal_rows.sort(key=lambda r: -r["seal_amt"])
+    order_alerts: list[dict] = []
+    if prev_seal:
+        for code, prev_amt in prev_seal.items():
+            if not prev_amt or prev_amt <= 0:
+                continue
+            now_amt = seal_book.get(code)
+            if now_amt is None:
+                order_alerts.append({
+                    "c": code, "n": name_by_code.get(code, ""),
+                    "kind": "opened", "label": "涨停开板",
+                    "prev_seal_amt": int(prev_amt), "seal_amt": 0,
+                    "drop_pct": 100.0})
+            elif now_amt <= prev_amt * 0.5:
+                order_alerts.append({
+                    "c": code, "n": name_by_code.get(code, ""),
+                    "kind": "shrunk", "label": "封单骤减",
+                    "prev_seal_amt": int(prev_amt),
+                    "seal_amt": int(now_amt),
+                    "drop_pct": round((1 - now_amt / prev_amt) * 100, 1)})
+        order_alerts.sort(key=lambda a: -a["prev_seal_amt"])
+    # 防垃圾下限按比例定：解析数不到池子一半 = 行情源大面积失败才放弃；
+    # 绝对下限会让小池（如子集验证/专区规模变化）永远生成不了快照
+    need = max(1, len(entries) // 2)
+    if len(rows) < need:
+        raise RuntimeError(f"专区解析到 {len(rows)} 只 < {need}（池 "
+                           f"{len(entries)} 只的一半），放弃生成")
+    snap = assemble_zone_snapshot(rows, seal_book, seal_rows, order_alerts)
+    print(f"[info] 专区快照完成：解析 {len(rows)} 只，涨停 "
+          f"{snap['limit_up']} / 跌停 {snap['limit_down']}，"
+          f"耗时 {time.time() - t0:.0f}s", flush=True)
+    return snap
+
+
+def zone_tf_coverage(out_dir: str, zsnap: dict | None) -> list[str]:
+    """专区分时刷新覆盖：xindex 综合 Top50 ∪ 专区快照成交额 Top50
+    （镜像主板「评分榜 ∪ 快照成交额榜」口径，与日构建种子一致）。"""
+    syms: list[str] = []
+    seen: set[str] = set()
+
+    def add(s):
+        if s and s not in seen:
+            seen.add(s)
+            syms.append(s)
+
+    try:
+        with open(os.path.join(out_dir, "xindex.json"),
+                  encoding="utf-8") as f:
+            xi = json.load(f) or {}
+        for s in xi.get("top50") or []:
+            add(s)
+    except Exception:  # noqa: BLE001
+        pass
+    for r in (zsnap or {}).get("top_amount") or []:
+        add(r.get("s"))
+    return syms
+
+
+def refresh_zone(out_dir: str) -> dict | None:
+    """专区盘中刷新整段：写 xintraday.json + 刷新专区 tf/。
+
+    基底无 xindex.json 时返回 None（跳过）；数据不足时 build_zone_snapshot
+    抛错，调用方捕获后保留上一版、且不刷新 tf（避免用残缺快照选覆盖）。"""
+    entries = load_zone_entries(out_dir)
+    if not entries:
+        print("[info] 基底无 xindex.json，本轮跳过专区快照", flush=True)
+        return None
+    xpath = os.path.join(out_dir, "xintraday.json")
+    prev_seal = None
+    if os.path.exists(xpath):  # 读上一份专区快照封单簿作骤减对比基准
+        try:
+            with open(xpath, encoding="utf-8") as f:
+                prev_seal = (json.load(f) or {}).get("seal_book")
+        except Exception:  # noqa: BLE001
+            prev_seal = None
+    zsnap = build_zone_snapshot(entries, prev_seal=prev_seal)
+    write_snapshot(zsnap, xpath)
+    print(f"[done] xintraday.json 专区快照 → {xpath}（封单榜 "
+          f"{len(zsnap['seal_top'])} 条，盘口异动 "
+          f"{len(zsnap['order_alerts'])} 条）", flush=True)
+    try:
+        import build_tf as bt
+
+        cov = zone_tf_coverage(out_dir, zsnap)
+        if cov:
+            bt.build_tf_for(cov, out_dir)
+            print(f"[done] 专区 tf 分时已随盘中通道刷新（覆盖 {len(cov)} 只）",
+                  flush=True)
+        else:
+            print("[warn] 专区 tf 覆盖集合为空，本轮跳过", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 专区 tf 刷新失败（保留上一版）：{str(e)[:100]}",
+              flush=True)
+    return zsnap
+
+
 def main() -> None:
     global MIN_COUNT
     ap = argparse.ArgumentParser()
@@ -499,6 +736,14 @@ def main() -> None:
                   flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[warn] tf 分时刷新失败（保留上一版）：{str(e)[:100]}",
+              flush=True)
+    # —— 专区同等待遇（ZONE-PARITY）：专区快照 xintraday.json + 专区分时
+    #    tf 刷新，与主板同一轮完成。整段失败只跳过、保留上一版，绝不影响
+    #    主板快照的成功退出。 ——
+    try:
+        refresh_zone(args.out)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 专区盘中刷新失败（保留上一版）：{str(e)[:100]}",
               flush=True)
 
 

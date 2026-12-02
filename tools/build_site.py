@@ -9,14 +9,15 @@
   site/data/<6位代码>.json  每只股票一个独立文件（快照 + 130 日 K 线 +
                             综合评分/三层分/共振/形态/战法/四论/关键价位 +
                             announcements 公司公告 + news 个股新闻，仅参考、
-                            不计入综合评分；评分榜 Top 100 另有
-                            chan_precision 缠论精算段，chan.py 多级别联立，
-                            同样不计入综合评分）
+                            不计入综合评分；每只股票另有
+                            chan_precision 缠论精算段（全量，chan.py
+                            多级别联立，同样不计入综合评分）
   site/index.json           搜索索引（代码/名称/评分/现价/涨跌幅）+ 评分榜
                             Top 100 + 指数条数据
   site/index.html           搜索优先的手机单页站（模板 tools/site_index_template.html）
   site/intraday.json        盘中页的收盘快照（mode=close；盘中由 intraday-snapshot
                             工作流单独刷新，两边部署互不冲掉对方文件）
+  site/xintraday.json       非主板专区盘中页收盘快照（同上通道刷新，专区单独统计）
 
 多进程并行（进程数 = CPU 核数），单只失败跳过计数、不中断。
 公告走 AKShare 巨潮全市场接口（按日拉最近 5 天、按代码归组、每只留 5 条），
@@ -434,6 +435,26 @@ def _build_chart(data_mod, symbol: str) -> dict | None:
     return chart
 
 
+# —— 失败/跳过分类：有代码但无交易数据的股票不是「失败」而是「跳过」 ——
+# app.data.get_bars 在日线 < 30 根（引擎最低根数）时抛
+# RuntimeError("… 数据不足（N 根）")：N=0 为从未上市交易的空壳
+# （IPO 终止/撤回，如通海高科/立立电子等），0<N<30 为次新股历史不足。
+SKIP_NO_DATA = "skip:no_data"
+SKIP_SHORT_HISTORY = "skip:short_history"
+SKIP_LABELS = {SKIP_NO_DATA: "无交易数据", SKIP_SHORT_HISTORY: "次新历史不足"}
+
+
+def _classify_skip(msg: str):
+    """把 get_bars 的数据不足错误归类为跳过原因；不是数据不足返回 None。"""
+    if "数据不足（" not in msg or " 根）" not in msg:
+        return None
+    try:
+        n = int(msg.split("数据不足（", 1)[1].split(" 根）", 1)[0])
+    except (ValueError, IndexError):
+        return None
+    return SKIP_NO_DATA if n == 0 else SKIP_SHORT_HISTORY
+
+
 def _process_one(symbol: str):
     """worker：分析一只股票，返回 (symbol, record|None, err|None)。"""
     try:
@@ -583,7 +604,11 @@ def _process_one(symbol: str):
             return symbol, None, "K线不足"
         return symbol, rec, None
     except Exception as e:  # noqa: BLE001
-        return symbol, None, str(e)[:120]
+        msg = str(e)
+        skip = _classify_skip(msg)
+        if skip:
+            return symbol, None, skip
+        return symbol, None, msg[:120]
 
 
 def _search_entry(rec: dict, symbol: str) -> dict:
@@ -866,13 +891,22 @@ def main() -> None:
     search_idx: list[dict] = []
     strat_stats: dict = {}  # 超越轮策略库：逐股 ss 回放聚合（胜率中位数原料）
     failed: list[str] = []
+    skipped_nd: list[str] = []   # 跳过：无交易数据（日线 0 根，空壳）
+    skipped_sh: list[str] = []   # 跳过：次新历史不足（日线 < 30 根）
     done = 0
     with Pool(args.procs) as pool:
         for symbol, rec, err in pool.imap_unordered(_process_one, syms, chunksize=4):
             done += 1
             if rec is None:
-                failed.append(symbol)
-                print(f"[warn] {symbol} 失败跳过：{err}", flush=True)
+                if err == SKIP_NO_DATA:
+                    skipped_nd.append(symbol)
+                    print(f"[skip] {symbol} 跳过：无交易数据（日线 0 根）", flush=True)
+                elif err == SKIP_SHORT_HISTORY:
+                    skipped_sh.append(symbol)
+                    print(f"[skip] {symbol} 跳过：次新历史不足（日线 < 30 根）", flush=True)
+                else:
+                    failed.append(symbol)
+                    print(f"[warn] {symbol} 失败跳过：{err}", flush=True)
                 continue
             with open(os.path.join(data_dir, f"{rec['plain']}.json"), "w",
                       encoding="utf-8") as f:
@@ -890,7 +924,7 @@ def main() -> None:
             if done % 200 == 0:
                 el = time.time() - t0
                 print(f"[info] {done}/{len(syms)}，成功 {len(search_idx)}，"
-                      f"失败 {len(failed)}，已用 {el:.0f}s，"
+                      f"失败 {len(failed)}，跳过 {len(skipped_nd) + len(skipped_sh)}，已用 {el:.0f}s，"
                       f"单只均 {el / done:.2f}s（墙钟）", flush=True)
 
     indices = []
@@ -909,6 +943,8 @@ def main() -> None:
     #    lhb.json 的主板标记仍只认主板池。整段异常不中断建站。
     x_idx: list[dict] = []
     x_failed: list[str] = []
+    x_skipped_nd: list[str] = []   # 专区跳过：无交易数据（日线 0 根）
+    x_skipped_sh: list[str] = []   # 专区跳过：次新历史不足（日线 < 30 根）
     x_elapsed = 0.0
     if not args.no_expansion:
         try:
@@ -936,9 +972,18 @@ def main() -> None:
                             _process_one, x_syms, chunksize=4):
                         done_x += 1
                         if rec is None:
-                            x_failed.append(symbol)
-                            print(f"[warn] 专区 {symbol} 失败跳过：{err}",
-                                  flush=True)
+                            if err == SKIP_NO_DATA:
+                                x_skipped_nd.append(symbol)
+                                print(f"[skip] 专区 {symbol} 跳过：无交易数据（日线 0 根）",
+                                      flush=True)
+                            elif err == SKIP_SHORT_HISTORY:
+                                x_skipped_sh.append(symbol)
+                                print(f"[skip] 专区 {symbol} 跳过：次新历史不足（日线 < 30 根）",
+                                      flush=True)
+                            else:
+                                x_failed.append(symbol)
+                                print(f"[warn] 专区 {symbol} 失败跳过：{err}",
+                                      flush=True)
                             continue
                         cat = cat_of[rec["plain"]]
                         rec["board"] = cat
@@ -953,11 +998,14 @@ def main() -> None:
                         if done_x % 200 == 0:
                             elx = time.time() - t_x
                             print(f"[info] 专区 {done_x}/{len(x_syms)}，成功 "
-                                  f"{len(x_idx)}，失败 {len(x_failed)}，已用 "
+                                  f"{len(x_idx)}，失败 {len(x_failed)}，跳过 "
+                                  f"{len(x_skipped_nd) + len(x_skipped_sh)}，已用 "
                                   f"{elx:.0f}s，单只均 {elx / done_x:.2f}s"
                                   f"（墙钟）", flush=True)
                 x_elapsed = time.time() - t_x
                 print(f"[info] 专区分析完成：成功 {len(x_idx)}/{len(x_syms)}，"
+                      f"失败 {len(x_failed)}，跳过 "
+                      f"{len(x_skipped_nd) + len(x_skipped_sh)}，"
                       f"耗时 {x_elapsed:.0f}s，单只均 "
                       f"{x_elapsed / max(len(x_syms), 1):.2f}s（{args.procs} "
                       f"进程墙钟）", flush=True)
@@ -1224,18 +1272,21 @@ def main() -> None:
 
     top100 = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:100]]
 
-    # —— 缠论精算（chan.py 多级别联立）：只对评分榜 Top 100 后处理，写入各自
-    #    data/<code>.json 的 chan_precision（全市场 3126 只逐只跑太慢，不做）。
-    #    子进程隔离调用 chanpy 环境；本机未部署（如 GitHub Actions）时整段
-    #    跳过、前端显示缺失，不中断构建。
+    # —— 缠论精算（chan.py 多级别联立）：全量后处理——凡进详情的主板
+    #    股票一律计算，写入各自 data/<code>.json 的 chan_precision
+    #    （用户 2026-12-02 拍板：不再分 Top 名单，每只票都要有；构建
+    #    变重为已知代价）。子进程隔离调用 chanpy 环境；本机未部署
+    #    （如 GitHub Actions）时整段跳过、前端显示缺失，不中断构建。
     chan_ok = 0
     try:
         from app.chan_precision import chan_env_available
 
         if chan_env_available():
             plain_of = {e["s"]: e["c"] for e in search_idx}
+            all_syms = [e["s"] for e in search_idx]
+            t_chan = time.time()
             with Pool(min(4, args.procs)) as pool:
-                for symbol, cp in pool.imap_unordered(_chan_one, top100):
+                for symbol, cp in pool.imap_unordered(_chan_one, all_syms):
                     p = os.path.join(data_dir, f"{plain_of[symbol]}.json")
                     with open(p, encoding="utf-8") as f:
                         rec = json.load(f)
@@ -1244,7 +1295,9 @@ def main() -> None:
                         json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
                     if cp.get("available"):
                         chan_ok += 1
-            print(f"[info] 缠论精算完成：Top 100 中 {chan_ok} 只可用", flush=True)
+            print(f"[info] 缠论精算完成：全量 {len(all_syms)} 只中 "
+                  f"{chan_ok} 只可用，耗时 {time.time() - t_chan:.0f}s",
+                  flush=True)
         else:
             print("[warn] chan.py 环境未部署，跳过缠论精算（站点显示缺失）",
                   flush=True)
@@ -1266,6 +1319,8 @@ def main() -> None:
         "top100": top100,
         "search": sorted(search_idx, key=lambda x: x["c"]),
         "stats": {"total": len(syms), "ok": len(search_idx), "failed": failed,
+                  "skipped_no_data": skipped_nd,
+                  "skipped_short_history": skipped_sh,
                   "elapsed_s": round(elapsed, 1),
                   "per_stock_s": round(elapsed / max(len(syms), 1), 3),
                   "announcements_source_ok": ann_ok,
@@ -1285,7 +1340,7 @@ def main() -> None:
     # —— 扩展专区索引 xindex.json（与 index.json 隔离：专区自己的综合分
     #    Top50 + 三类小榜 + 搜索索引；主板 index 的 top100/search/stats
     #    口径完全不变，这里只在 index 上附加 expansion 摘要字段） ——
-    if x_idx or x_failed:
+    if x_idx or x_failed or x_skipped_nd or x_skipped_sh:
         from collections import Counter as _Counter2
 
         x_by_score = sorted(x_idx, key=lambda e: -e["sc"])
@@ -1296,8 +1351,11 @@ def main() -> None:
             "generated_at": index["generated_at"],
             "trade_date": (x_date_counts.most_common(1)[0][0]
                            if x_date_counts else ""),
-            "total": len(x_idx) + len(x_failed), "ok": len(x_idx),
-            "failed": x_failed, "counts": x_counts_ok,
+            "total": len(x_idx) + len(x_failed) + len(x_skipped_nd)
+                     + len(x_skipped_sh), "ok": len(x_idx),
+            "failed": x_failed,
+            "skipped_no_data": x_skipped_nd,
+            "skipped_short_history": x_skipped_sh, "counts": x_counts_ok,
             "elapsed_s": round(x_elapsed, 1),
             "top50": [e["s"] for e in x_by_score[:50]],
             "boards": {k: [e["s"] for e in x_by_score if e["bd"] == k][:50]
@@ -1314,6 +1372,7 @@ def main() -> None:
                   encoding="utf-8") as f:
             json.dump(xindex, f, ensure_ascii=False, separators=(",", ":"))
         index["expansion"] = {"ok": len(x_idx), "failed": len(x_failed),
+                              "skipped": len(x_skipped_nd) + len(x_skipped_sh),
                               "counts": x_counts_ok,
                               "trade_date": xindex["trade_date"],
                               "elapsed_s": round(x_elapsed, 1)}
@@ -1321,6 +1380,43 @@ def main() -> None:
               f"{x_counts_ok['cyb']} / 科创板 {x_counts_ok['kcb']} / ST "
               f"{x_counts_ok['st']}），数据日期 {xindex['trade_date']}",
               flush=True)
+
+        # —— 专区缠论精算（与主板同等待遇、全量）：专区凡进详情的一律
+        #    计算，写入各自 data/x/<code>.json 的 chan_precision，口径与
+        #    主板全量精算完全一致。整段异常不中断建站。 ——
+        if x_idx:
+            x_chan_ok = 0
+            try:
+                from app.chan_precision import chan_env_available
+
+                if chan_env_available():
+                    _x_plain = {e["s"]: e["c"] for e in x_idx}
+                    _x_dir = os.path.join(args.out, "data", "x")
+                    _x_syms = [e["s"] for e in x_idx]
+                    _t_chan_x = time.time()
+                    with Pool(min(4, args.procs)) as pool:
+                        for symbol, cp in pool.imap_unordered(
+                                _chan_one, _x_syms):
+                            p = os.path.join(_x_dir,
+                                             f"{_x_plain[symbol]}.json")
+                            with open(p, encoding="utf-8") as f:
+                                rec = json.load(f)
+                            rec["chan_precision"] = cp
+                            with open(p, "w", encoding="utf-8") as f:
+                                json.dump(rec, f, ensure_ascii=False,
+                                          separators=(",", ":"))
+                            if cp.get("available"):
+                                x_chan_ok += 1
+                    index["stats"]["chan_precision_x_stocks"] = x_chan_ok
+                    print(f"[info] 专区缠论精算完成：全量 {len(_x_syms)} 只中 "
+                          f"{x_chan_ok} 只可用，耗时 "
+                          f"{time.time() - _t_chan_x:.0f}s", flush=True)
+                else:
+                    print("[warn] chan.py 环境未部署，跳过专区缠论精算"
+                          "（站点显示缺失）", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] 专区缠论精算异常（不中断）：{str(e)[:120]}",
+                      flush=True)
 
     # —— P5 昨日对比：拉线上已部署 index/categories 做基线（子集构建名单
     #    不完整会误报，故 --limit 时跳过对比、只标无基线） ——
@@ -1392,6 +1488,19 @@ def main() -> None:
         snap["mode"] = "close"
         bi.write_snapshot(snap, os.path.join(args.out, "intraday.json"))
         print("[info] intraday.json 收盘快照已生成（实时行情口径）", flush=True)
+        if x_idx:  # 专区收盘快照同等待遇（整站替换必须同时产出，否则 404）
+            try:
+                zentries = [{"c": e["c"], "s": e["s"], "bd": e["bd"]}
+                            for e in x_idx]
+                zsnap = bi.build_zone_snapshot(zentries)
+                zsnap["mode"] = "close"
+                bi.write_snapshot(zsnap,
+                                  os.path.join(args.out, "xintraday.json"))
+                print("[info] xintraday.json 专区收盘快照已生成"
+                      "（实时行情口径）", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] 专区收盘快照失败（不中断）：{str(e)[:100]}",
+                      flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[warn] intraday 收盘快照拉行情失败，改用 index 数据派生："
               f"{str(e)[:100]}", flush=True)
@@ -1423,6 +1532,26 @@ def main() -> None:
                   encoding="utf-8") as f:
             json.dump(snap, f, ensure_ascii=False, separators=(",", ":"))
         print("[info] intraday.json 收盘快照已生成（index 派生口径）", flush=True)
+        if x_idx:  # 专区派生兜底（与主板派生口径一致：成交额=价×量近似）
+            try:
+                zrows = [{
+                    "c": x["c"], "s": x["s"], "n": x["n"], "p": x["p"],
+                    "pct": x["chg"],
+                    "amount": (int(x["p"] * x["vol"] * 100)
+                               if x.get("vol") else None),
+                    "turnover": x.get("turn"), "bd": x["bd"],
+                } for x in x_idx]
+                zsnap = bi.assemble_zone_snapshot(zrows, {}, [], [],
+                                                  mode="close")
+                with open(os.path.join(args.out, "xintraday.json"), "w",
+                          encoding="utf-8") as f:
+                    json.dump(zsnap, f, ensure_ascii=False,
+                              separators=(",", ":"))
+                print("[info] xintraday.json 专区收盘快照已生成"
+                      "（index 派生口径）", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print(f"[warn] 专区派生快照失败（不中断）：{str(e)[:100]}",
+                      flush=True)
 
     # —— ETF 专栏（v5）：全量清单（新浪，实测 1744 只）+ 腾讯行情 + 全量
     #    近 60 日迷你走势 + 成交额 Top 30 详情（etfdata/）。与个股站同仓同
