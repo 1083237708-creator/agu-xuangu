@@ -1,0 +1,103 @@
+name: intraday-snapshot
+
+# Intraday snapshot: refresh intraday.json every 30 min in trading hours.
+# ANTI-OVERWRITE RULE: GitHub Pages deployment replaces the whole site.
+# This workflow MUST download the latest successful daily-site artifact
+# (the full site) as the base, replace only intraday.json, and redeploy.
+# If no full-site base exists, skip deployment and exit successfully.
+# Before deploying, verify site/data/*.json count >= 3000; else fail.
+on:
+  workflow_dispatch:
+  schedule:
+    # CST 09:30-11:30 every 30 min = UTC 01:30-03:30
+    - cron: "*/30 1-3 * * 1-5"
+    # CST 13:00-14:30 every 30 min = UTC 05:00-06:30
+    - cron: "*/30 5-6 * * 1-5"
+    # CST 15:00 close = UTC 07:00
+    - cron: "0 7 * * 1-5"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+  actions: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Find latest successful daily-site run
+        id: base
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          run_id=$(gh api "repos/${{ github.repository }}/actions/workflows/daily-site.yml/runs?status=success&per_page=5" --jq '.workflow_runs[0].id // empty')
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          if [ -z "$run_id" ]; then
+            echo "::notice::daily-site has no successful run yet; skip deployment"
+          else
+            echo "base run: daily-site $run_id"
+          fi
+
+      - name: Download last published full site (base)
+        if: steps.base.outputs.run_id != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+          run-id: ${{ steps.base.outputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: base-artifact
+
+      - name: Unpack base site
+        if: steps.base.outputs.run_id != ''
+        run: |
+          mkdir -p site
+          tar -xf base-artifact/artifact.tar -C site
+          echo "base files: $(find site -type f | wc -l); data files: $(ls site/data | wc -l)"
+
+      - name: Build intraday snapshot
+        if: steps.base.outputs.run_id != ''
+        run: python tools/build_intraday.py --out site
+
+      - name: Guard - refuse to deploy if data is incomplete
+        if: steps.base.outputs.run_id != ''
+        run: |
+          n=$(ls site/data/*.json | wc -l)
+          echo "pre-deploy check: site/data/*.json = $n"
+          if [ "$n" -lt 3000 ]; then
+            echo "::error::data/ has only $n files (< 3000); refuse to deploy"
+            exit 1
+          fi
+          test -s site/intraday.json
+          test -s site/index.html
+          test -s site/index.json
+
+      - name: Upload Pages artifact
+        if: steps.base.outputs.run_id != ''
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        if: steps.base.outputs.run_id != ''
+        uses: actions/deploy-pages@v4

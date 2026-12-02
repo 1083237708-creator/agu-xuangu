@@ -86,6 +86,7 @@
 <header><div class="idxrow" id="idxrow"></div></header>
 <main>
   <section class="view" id="v-home"></section>
+  <section class="view" id="v-intra"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></section>
   <section class="view" id="v-search">
     <div class="searchbox"><input id="q" type="search" placeholder="输入股票名称或代码，如：茅台 / 600519" autocomplete="off"></div>
     <div id="sres"><p class="muted">全市场主板非 ST 共 <span id="total_n"></span> 只，输入即搜，点任意一只看综合分析。</p></div>
@@ -95,6 +96,7 @@
 <footer id="foot"></footer>
 <nav>
   <button data-v="home" class="on">总览</button>
+  <button data-v="intra">盘中</button>
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
 </nav>
@@ -135,6 +137,55 @@ function entryCard(e, rank){
 function renderHome(){
   $("#v-home").innerHTML = `<h2 class="sec">全市场综合评分榜 Top 100</h2>` +
     D.top100.map((s, i) => entryCard(bySym[s], i + 1)).join("");
+}
+
+/* ---------- 盘中快照 ---------- */
+let intraLoaded = false;
+const amtTxt = v => v == null ? "—" : (v >= 1e8 ? (v / 1e8).toFixed(1) + "亿" : (v / 1e4).toFixed(0) + "万");
+function intraCard(r, i, kind){
+  const right = kind === "amt"
+    ? `<div class="price"><div class="p" style="font-size:14px">${amtTxt(r.amount)}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div>`
+    : kind === "turn"
+    ? `<div class="price"><div class="p" style="font-size:14px">${r.turnover == null ? "—" : fmt(r.turnover) + "%"}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div>`
+    : `<div class="price"><div class="p">${fmt(r.p)}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div>`;
+  return `<div class="card" onclick="openDetail('${r.s}')">
+    <div class="rank">${i + 1}</div>
+    <div class="grow"><div class="nm">${r.n}</div>
+    <div class="cd">${r.c} · 现价 ${fmt(r.p)} · 成交 ${amtTxt(r.amount)}</div></div>
+    ${right}</div>`;
+}
+async function loadIntra(force){
+  if (intraLoaded && !force) return;
+  try {
+    const r = await fetch("intraday.json", {cache: "no-store"});
+    if (!r.ok) throw new Error("http " + r.status);
+    const s = await r.json();
+    intraLoaded = true;
+    const b = s.breadth || {};
+    const idxHtml = (s.indices || []).map(ix =>
+      `<div class="cell"><div class="k">${ix.name}</div><div class="v ${cls(ix.chg)}">${fmt(ix.close)}</div>
+       <div class="chg ${cls(ix.chg)}" style="font-size:11px">${sgn(ix.chg)}</div></div>`).join("");
+    const list = (rows, kind) => rows && rows.length
+      ? rows.map((x, i) => intraCard(x, i, kind)).join("")
+      : '<p class="muted">暂无数据</p>';
+    $("#v-intra").innerHTML = `
+      <p class="muted" style="margin:2px 2px 8px">${s.mode === "close" ? "收盘快照" : "盘中快照"} · 更新于 ${s.generated_at || "—"}
+      · 个股详情为最近收盘数据（点任意股票查看）</p>
+      <div class="grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:8px">
+        <div class="cell"><div class="k">上涨 / 下跌 / 平盘</div>
+          <div class="v"><span class="up">${b.up ?? "—"}</span> / <span class="down">${b.down ?? "—"}</span> / ${b.flat ?? "—"}</div></div>
+        <div class="cell"><div class="k">涨停 / 跌停（±9.7%）</div>
+          <div class="v"><span class="up">${s.limit_up ?? "—"}</span> / <span class="down">${s.limit_down ?? "—"}</span>
+          <span class="muted" style="font-size:11px">· 共 ${b.total ?? "—"} 只</span></div></div>
+      </div>
+      <div class="grid" style="grid-template-columns:repeat(4,1fr)">${idxHtml}</div>
+      <h2 class="sec">涨幅榜 Top 50</h2>${list(s.top_gainers, "pct")}
+      <h2 class="sec">成交额榜 Top 50</h2>${list(s.top_amount, "amt")}
+      <h2 class="sec">换手率榜 Top 30</h2>${list(s.top_turnover, "turn")}
+      <h2 class="sec">跌幅榜 Top 30</h2>${list(s.top_losers, "pct")}`;
+  } catch (e) {
+    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（交易时段每半小时更新一次，收盘后为收盘快照）。</p>';
+  }
 }
 
 let searchTimer = null;
@@ -271,6 +322,7 @@ function switchView(v){
   $("#v-" + v).classList.add("on");
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   window.scrollTo(0, 0);
+  if (v === "intra") loadIntra(false);
   if (v === "detail" && !curData) $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>';
   if (v === "search") setTimeout(() => $("#q").focus(), 50);
 }

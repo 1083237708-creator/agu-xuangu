@@ -9,6 +9,8 @@
   site/index.json           搜索索引（代码/名称/评分/现价/涨跌幅）+ 评分榜
                             Top 100 + 指数条数据
   site/index.html           搜索优先的手机单页站（模板 tools/site_index_template.html）
+  site/intraday.json        盘中页的收盘快照（mode=close；盘中由 intraday-snapshot
+                            工作流单独刷新，两边部署互不冲掉对方文件）
 
 多进程并行（进程数 = CPU 核数），单只失败跳过计数、不中断。
 公告走 AKShare 巨潮全市场接口（按日拉最近 5 天、按代码归组、每只留 5 条），
@@ -279,7 +281,7 @@ def main() -> None:
                 json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
             search_idx.append({
                 "c": rec["plain"], "s": symbol, "n": rec["name"],
-                "p": rec["close"], "chg": rec["chg"],
+                "p": rec["close"], "chg": rec["chg"], "vol": rec["vol"],
                 "chg5": rec["chg5"], "chg20": rec["chg20"],
                 "sc": rec["score"]["c"], "lean": rec["score"]["lean"],
                 "hold": rec["holding"],
@@ -349,6 +351,46 @@ def main() -> None:
         html = f.read()
     with open(os.path.join(args.out, "index.html"), "w", encoding="utf-8") as f:
         f.write(html)
+
+    # —— 盘中页收盘快照：全量部署是整站替换，必须同时产出 intraday.json，
+    #    否则盘中页会 404。优先用实时行情口径（收盘后即当日最终行情），
+    #    拉不到时用 index 数据派生兜底（成交额为收盘价×成交量近似、换手榜留空）。
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "tools"))
+        import build_intraday as bi
+
+        snap = bi.build_snapshot()
+        snap["mode"] = "close"
+        bi.write_snapshot(snap, os.path.join(args.out, "intraday.json"))
+        print("[info] intraday.json 收盘快照已生成（实时行情口径）", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] intraday 收盘快照拉行情失败，改用 index 数据派生："
+              f"{str(e)[:100]}", flush=True)
+        rows = [{
+            "c": x["c"], "s": x["s"], "n": x["n"], "p": x["p"], "pct": x["chg"],
+            "amount": int(x["p"] * x["vol"] * 100) if x.get("vol") else None,
+            "turnover": None,
+        } for x in search_idx]
+        by_pct = sorted(rows, key=lambda r: -(r["pct"] or 0))
+        snap = {
+            "generated_at": index["generated_at"], "mode": "close",
+            "indices": [{"code": i["code"], "name": i["name"],
+                         "close": i["close"], "chg": i["chg"]} for i in indices],
+            "breadth": {"total": len(rows),
+                        "up": sum(1 for r in rows if (r["pct"] or 0) > 0),
+                        "down": sum(1 for r in rows if (r["pct"] or 0) < 0),
+                        "flat": sum(1 for r in rows if (r["pct"] or 0) == 0)},
+            "limit_up": sum(1 for r in rows if (r["pct"] or 0) >= 9.7),
+            "limit_down": sum(1 for r in rows if (r["pct"] or 0) <= -9.7),
+            "top_gainers": by_pct[:50], "top_losers": by_pct[-30:][::-1],
+            "top_amount": sorted((r for r in rows if r["amount"]),
+                                 key=lambda r: -r["amount"])[:50],
+            "top_turnover": [],
+        }
+        with open(os.path.join(args.out, "intraday.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(snap, f, ensure_ascii=False, separators=(",", ":"))
+        print("[info] intraday.json 收盘快照已生成（index 派生口径）", flush=True)
 
     print(f"[done] 成功 {len(search_idx)}/{len(syms)}（失败 {len(failed)}），"
           f"耗时 {elapsed:.0f}s，单只均 {elapsed / max(len(syms), 1):.2f}s（{args.procs} 进程墙钟），"
