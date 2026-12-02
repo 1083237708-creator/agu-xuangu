@@ -476,7 +476,145 @@ def _reg(df: pd.DataFrame):
         return d, t, f"BIAS={bias:.1f}"
     add("bias", "反转", "BIAS乖离率", f_bias)
 
+    # —— 台面新增六个经典指标（通达信公开公式自研实现，2026-12-03 台面整理轮）——
+    # 口径：EMA(X,N) = 通达信指数平滑（递归，alpha=2/(N+1)）；MA = 简单均线。
+    def f_expma():
+        e1 = c.ewm(span=12, adjust=False).mean()
+        e2 = c.ewm(span=50, adjust=False).mean()
+        v1, v2 = _last(e1), _last(e2)
+        d = 1 if v1 > v2 else (-1 if v1 < v2 else 0)
+        return d, f"快线 {v1:.2f} / 慢线 {v2:.2f}，" + ("多头排列" if d > 0 else "空头排列" if d < 0 else "粘合"), f"EXPMA={v1:.2f}/{v2:.2f}"
+    add("expma", "趋势", "EXPMA指数平均线", f_expma)
+
+    def f_bbi():
+        bbi = (c.rolling(3).mean() + c.rolling(6).mean()
+               + c.rolling(12).mean() + c.rolling(24).mean()) / 4
+        val, price = _last(bbi), _last(c)
+        d = 1 if price > val else -1
+        return d, f"BBI {val:.2f}，价在其{'上方（多头）' if d > 0 else '下方（空头）'}", f"BBI={val:.2f}"
+    add("bbi", "趋势", "BBI多空指数", f_bbi)
+
+    def f_dma():
+        dif = c.rolling(10).mean() - c.rolling(50).mean()
+        ama = dif.rolling(10).mean()
+        vd, va = _last(dif), _last(ama)
+        d = 1 if vd > va else -1
+        return d, f"DIF {vd:+.3f} vs AMA {va:+.3f}，" + ("差值走强" if d > 0 else "差值走弱"), f"DIF={vd:.3f}"
+    add("dma", "趋势", "DMA平行线差", f_dma)
+
+    def f_trix():
+        mtr = c.ewm(span=12, adjust=False).mean() \
+            .ewm(span=12, adjust=False).mean() \
+            .ewm(span=12, adjust=False).mean()
+        trix = (mtr / mtr.shift(1) - 1) * 100
+        trma = trix.rolling(9).mean()
+        vt, vm = _last(trix), _last(trma)
+        d = 1 if vt > vm else -1
+        return d, f"TRIX {vt:+.3f} vs TRMA {vm:+.3f}，" + ("长趋势向上" if d > 0 else "长趋势向下"), f"TRIX={vt:.3f}"
+    add("trix", "趋势", "TRIX三重平滑", f_trix)
+
+    def f_cr():
+        mid = (h + l) / 2
+        ref_mid = mid.shift(1)
+        up = (h - ref_mid).clip(lower=0).rolling(26).sum()
+        dn = (ref_mid - l).clip(lower=0).rolling(26).sum()
+        cr = up / dn.replace(0, np.nan) * 100
+        crma = cr.rolling(10).mean()
+        val, vm = _last(cr), _last(crma)
+        if val != val or vm != vm:
+            raise ValueError("CR 数据不足")
+        if val > 300:
+            d, zone = -1, "，>300 能量过热"
+        elif val < 40:
+            d, zone = 1, "，<40 能量冷清（低位区）"
+        else:
+            d = 1 if val > vm else -1
+            zone = "，强势带" if val > 150 else ""
+        return d, f"CR {val:.0f}{zone}", f"CR={val:.0f}"
+    add("cr", "动量", "CR能量", f_cr)
+
+    def f_vr():
+        chg = c.diff()
+        upv = v.where(chg > 0, 0.0).rolling(26).sum()
+        dnv = v.where(chg < 0, 0.0).rolling(26).sum()
+        eqv = v.where(chg == 0, 0.0).rolling(26).sum()
+        val = _last((upv + eqv / 2) / (dnv + eqv / 2).replace(0, np.nan) * 100)
+        if val != val:
+            raise ValueError("VR 数据不足")
+        if val > 450:
+            d, zone = -1, "量能过热警戒"
+        elif val > 160:
+            d, zone = 1, "量能活跃"
+        elif val >= 70:
+            d, zone = 0, "量能常态"
+        elif val >= 40:
+            d, zone = 0, "量能偏冷"
+        else:
+            d, zone = 1, "量能枯竭（低价区）"
+        return d, f"VR {val:.0f}，{zone}", f"VR={val:.0f}"
+    add("vr", "量能", "VR量能指标", f_vr)
+
     return R
+
+
+# ---------------- 台面展示规格（用户 2026-12-03 定） ----------------
+# 原则：评分后台维度多多益善、一个不删（注册表全量计算、全量参与评分）；
+# 展示给用户的只留他看得懂的主流集，每项配一句人话说明。
+# 顺序即台面顺序；(key, 台面名, 一句人话)。turnover 不在注册表内（日线无
+# 换手列），由建站端用换手序列算好状态后经 display_view 的 turnover_item
+# 注入，仅个股/专区详情有此项。
+DISPLAY_INDICATORS: list[tuple[str, str, str]] = [
+    ("macd", "MACD", "看趋势和动能，金叉偏多、死叉偏空"),
+    ("expma", "EXPMA", "快慢两条平均线，看中短期趋势方向"),
+    ("bbi", "BBI多空指数", "多空分界线，价在上面偏强、下面偏弱"),
+    ("dma", "DMA平行线差", "看长短均线差的转强转弱"),
+    ("trix", "TRIX三重平滑", "过滤杂波后的动量，看长期趋势"),
+    ("bbands", "布林带BOLL", "看价格在轨道里的位置，贴上轨偏热、贴下轨偏冷"),
+    ("psar", "SAR抛物线", "点在价下方偏多，翻到价上方是止损信号"),
+    ("dmi", "DMI方向", "比多空双方的力量谁更强"),
+    ("kdj", "KDJ", "看短期买卖热度，高位超买、低位超卖"),
+    ("rsi", "RSI", "看涨跌力量对比，70 以上超买、30 以下超卖"),
+    ("cci", "CCI", "看价格偏离常态的程度，正强负弱"),
+    ("willr", "威廉WR", "看短期超买超卖，近 0 超买、近 -100 超卖"),
+    ("roc", "ROC变动率", "看涨跌速度，正值涨势、负值跌势"),
+    ("mom", "MOM动量", "看价格往前冲的劲头大小"),
+    ("cr", "CR能量", "看买卖能量对比，太高过热、太低冷清"),
+    ("atr", "ATR真实波幅", "看每天波动有多大，定止损常用"),
+    ("obv", "OBV能量潮", "用成交量推资金进出的方向"),
+    ("vr", "VR量能指标", "看成交量热度，太高过热、太低人气涣散"),
+    ("volratio", "量比", "今天的量和近 5 天比放大了多少"),
+    ("turnover", "换手率", "看筹码换手活不活跃"),
+    ("bias", "BIAS乖离率", "看价格离均线多远，离太远容易回头"),
+    ("td9", "神奇九转", "数涨跌的节奏，到 9 容易出现转折"),
+]
+DISPLAY_KEYS = [k for k, _, _ in DISPLAY_INDICATORS]
+
+
+def display_view(items: list[dict], turnover_item: dict | None = None):
+    """把 compute_indicators 的全量 list 整形成台面展示列表。
+
+    返回 (display, hidden)：display 为 [{k,n,f,d,txt,desc}]（按
+    DISPLAY_INDICATORS 顺序，仅含成功计算到的保留集指标）；hidden =
+    成功计算但不在台面的指标数（真实计数，供页面如实标注「另有 N 项
+    辅助指标参与综合评分，不单独展示」）。本函数不修改 items。
+    turnover_item: {"dir": int, "text": str}，建站端用换手序列算好后注入。
+    """
+    by_key = {i["key"]: i for i in items}
+    out: list[dict] = []
+    for key, name, desc in DISPLAY_INDICATORS:
+        if key == "turnover":
+            if turnover_item is not None:
+                out.append({"k": "turnover", "n": name, "f": "量能",
+                            "d": int(turnover_item["dir"]),
+                            "txt": turnover_item["text"], "desc": desc})
+            continue
+        it = by_key.get(key)
+        if it is None:
+            continue
+        out.append({"k": key, "n": name, "f": it["family"], "d": it["dir"],
+                    "txt": it["text"], "desc": desc})
+    shown_registry = sum(1 for o in out if o["k"] != "turnover")
+    return out, len(items) - shown_registry
 
 
 def compute_indicators(df: pd.DataFrame) -> dict:
@@ -499,11 +637,13 @@ def compute_indicators(df: pd.DataFrame) -> dict:
     for i in items:
         f = fams.setdefault(i["family"], {"bull": 0, "bear": 0, "neutral": 0})
         f["bull" if i["dir"] > 0 else "bear" if i["dir"] < 0 else "neutral"] += 1
+    disp, hidden = display_view(items)
     return {"registered": len(reg), "computed": len(items), "families": fams,
             "list": items, "tech_score": score,
             "bull": sum(1 for i in items if i["dir"] > 0),
             "bear": sum(1 for i in items if i["dir"] < 0),
-            "neutral": sum(1 for i in items if i["dir"] == 0)}
+            "neutral": sum(1 for i in items if i["dir"] == 0),
+            "display": disp, "hidden": hidden}
 
 
 # ---------------- 副图指标序列（站点详情页 K 线副图，130 日） ----------------

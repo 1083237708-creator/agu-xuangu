@@ -89,7 +89,7 @@ async function doAnalyze(){
   document.getElementById('aStat').innerHTML='';
   const sc=r.score, th=r.theories;
   const patTags=r.patterns.hits.map(h=>`<span class="tag ${h.dir>0?'b':(h.dir<0?'s':'')}">${h.name}</span>`).join('')||'无';
-  const indRows=r.indicators.list.map(i=>`<tr><td>${i.family}</td><td>${i.name}</td><td class="${dirCls(i.dir)}">${i.dir>0?'多':(i.dir<0?'空':'中性')}</td><td>${i.text}</td></tr>`).join('');
+  const indRows=r.indicators.display.map(i=>`<tr><td>${i.f}</td><td>${i.n}</td><td class="${dirCls(i.d)}">${i.d>0?'多':(i.d<0?'空':'中性')}</td><td>${i.txt}<br><small>${i.desc}</small></td></tr>`).join('');
   const stratRows=r.strategies.details.map(s=>`<tr><td>${s.name}</td><td>${s.hit?'<span class="up">命中</span>':'—'}</td><td><small>${s.desc}</small></td><td><small>${Object.entries(s.values).map(([k,v])=>k+'='+v).join('，')}</small></td></tr>`).join('');
   document.getElementById('aOut').innerHTML=`
   <div class="card"><b style="font-size:18px">${r.name} ${r.code}</b> · ${r.date} 收盘 <b>${r.close}</b>
@@ -104,7 +104,7 @@ async function doAnalyze(){
    <b>命中战法</b>（${r.strategies.hit_count}/${r.strategies.total}）：${r.strategies.hits.join('、')||'无'}</div>
   </div>
   <div class="card"><b>战法明细</b><table><tr><th>战法</th><th>命中</th><th>条件</th><th>关键数值</th></tr>${stratRows}</table></div>
-  <div class="card"><b>指标体系</b>（多 ${r.indicators.bull} / 空 ${r.indicators.bear} / 中性 ${r.indicators.neutral}）<table><tr><th>家族</th><th>指标</th><th>状态</th><th>说明</th></tr>${indRows}</table></div>`;
+  <div class="card"><b>指标体系</b>（多 ${r.indicators.bull} / 空 ${r.indicators.bear} / 中性 ${r.indicators.neutral}）<br><small>另有 ${r.indicators.hidden} 项辅助指标参与综合评分，不单独展示</small><table><tr><th>家族</th><th>指标</th><th>状态</th><th>说明</th></tr>${indRows}</table></div>`;
 }
 async function doScreen(){
   document.getElementById('sStat').innerHTML='<small>扫描中，请稍候…</small>';

@@ -552,8 +552,8 @@ def _build_index_details(out_dir: str, diag: dict) -> list[str]:
                         "rr": lv["risk_reward"],
                         "all_sup": lv["all_supports"],
                         "all_res": lv["all_resistances"]},
-                "inds": [{"n": i["name"], "f": i["family"], "d": i["dir"],
-                          "txt": i["text"]} for i in inds["list"]],
+                "inds": inds["display"],
+                "inds_hidden": inds["hidden"],
                 "diag": cards.get(symbol),
                 "note": "指数无个股资金/筹码/龙虎榜/战法/综合评分概念，相关"
                         "模块不适用；理论与指标为同一引擎在指数日线上的计算",
@@ -625,15 +625,37 @@ def _process_one(symbol: str):
         # 收盘换手：优先资金证据里的腾讯快照换手；取不到时用筹码模块的
         # 换手序列末值兜底（成交量/流通股本，单位自动判定，缓存已热）
         turn = ((r.get("capital") or {}).get("vol") or {}).get("turnover")
-        if turn is None:
-            try:
-                from app.chips import _turnover_series
+        _ts_series = None
+        try:
+            from app.chips import _turnover_series
 
-                _ts = _turnover_series(df, symbol)
-                if _ts is not None and len(_ts):
-                    turn = round(float(_ts[-1]) * 100, 2)
-            except Exception:  # noqa: BLE001
-                turn = None
+            _ts_series = _turnover_series(df, symbol)
+        except Exception:  # noqa: BLE001
+            _ts_series = None
+        if turn is None and _ts_series is not None and len(_ts_series):
+            turn = round(float(_ts_series[-1]) * 100, 2)
+        # 换手率台面状态（台面整理轮）：今日换手 vs 近 5 日均换手 + 当日涨跌，
+        # 经 display_view 注入台面（注册表日线无换手列，此项不进评分注册表）
+        turnover_item = None
+        if _ts_series is not None and len(_ts_series) >= 6:
+            _t_last = float(_ts_series[-1]) * 100
+            _t_base = sum(float(x) for x in _ts_series[-6:-1]) / 5 * 100
+            if _t_base > 0:
+                _ratio = _t_last / _t_base
+                if _ratio >= 1.3:
+                    _td = 1 if r["change_pct"] >= 0 else -1
+                    _tstate = "换手放大"
+                elif _ratio <= 0.6:
+                    _td, _tstate = 0, "换手萎缩"
+                else:
+                    _td, _tstate = 0, "换手平稳"
+                turnover_item = {
+                    "dir": _td,
+                    "text": f"换手 {_t_last:.2f}%，近5日均 {_t_base:.2f}%，{_tstate}"}
+        from app.indicators import display_view as _display_view
+
+        _inds_disp, _inds_hidden = _display_view(r["indicators"]["list"],
+                                                 turnover_item)
         rec = {
             "code": symbol, "plain": symbol[2:], "name": r["name"],
             "holding": symbol[2:] in HOLDINGS,
@@ -731,8 +753,7 @@ def _process_one(symbol: str):
                 {"k": "道氏", "d": th["dow"]["dir"], "txt": th["dow"].get("summary", "")},
                 {"k": "波浪", "d": th["wave"]["dir"], "txt": th["wave"].get("label", "")},
             ],
-            "inds": [{"n": i["name"], "f": i["family"], "d": i["dir"], "txt": i["text"]}
-                     for i in r["indicators"]["list"]],
+            "inds": _inds_disp, "inds_hidden": _inds_hidden,
             "struct": _build_struct(r, df),
             "pg": sorted(groups), "sg": sigs, "fm": formulas, "tc": tac_names,
             "k": _build_chart(data_mod, symbol),
@@ -1344,7 +1365,7 @@ def main() -> None:
                         "note": "引擎形态分（K线/均线/底部形态综合）",
                         "rows": _top20("pattern", "scp")},
             "tech": {"title": "技术榜 · 技术分",
-                     "note": "引擎技术分（57 项指标状态加权）",
+                     "note": "引擎技术分（63 项指标状态加权）",
                      "rows": _top20("tech", "sct")},
         },
     }
@@ -1405,7 +1426,7 @@ def main() -> None:
         "composite_card": {
             "title": "多维共振综合评分（本站综合分构成）",
             "plain": ("一只股票的综合分由四块加权：形态（K 线与均线形态）"
-                      "25%、技术（57 项指标状态）30%、理论（缠论/江恩/道氏/"
+                      "25%、技术（63 项指标状态）30%、理论（缠论/江恩/道氏/"
                       "波浪四论方向）30%、资金（新浪超大单口径）15%；资金"
                       "数据缺失时改为形态 30% / 技术 35% / 理论 35%。"
                       "另有两条修正：命中战法 ≥2 式加 3 分；近 5 日跌幅 "

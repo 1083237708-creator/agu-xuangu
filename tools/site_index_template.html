@@ -744,7 +744,8 @@ function renderEtfDetail(d){
       <div class="kv"><span class="k">MACD（DIF / DEA / 柱）</span><span class="val">${fmt(m.dif, 3)} / ${fmt(m.dea, 3)} / ${fmt(m.hist, 3)}</span></div>
       <div class="kv"><span class="k">MACD 状态</span><span class="val">${escT(m.state || "—")}</span></div>
       <div class="kv"><span class="k">RSI(14)</span><span class="val">${ind.rsi14 ?? "—"} · ${escT(ind.rsi_state || "")}</span></div>
-      <div class="muted" style="margin-top:6px;line-height:1.6">${escT(d.note || "")}</div></div>`;
+      <div class="muted" style="margin-top:6px;line-height:1.6">${escT(d.note || "")}</div></div>
+    ${d.inds && d.inds.length ? indsHtml(d) : ""}`;
   SUBENABLED = true;
   const cv = $("#kcv");
   if (cv && d.chart) setupKline(cv, d.chart, {onSel: i => syncSubs(i)});
@@ -891,7 +892,6 @@ const SUBCFG = {
   boll: {label: "BOLL(20,2)", lines: [["up", "#8b949e", "上轨"], ["mid", "#f0b90b", "中轨"], ["low", "#8b949e", "下轨"]]},
   atr: {label: "ATR(14)", lines: [["atr", "#4f8ff7", "ATR"]]},
   obv: {label: "OBV", lines: [["obv", "#f0b90b", "OBV"]]},
-  mfi: {label: "MFI(14)", lines: [["mfi", "#26a69a", "MFI"]], guides: [20, 50, 80]},
   willr: {label: "威廉 %R", lines: [["willr", "#c586ff", "%R"]], guides: [-80, -50, -20]},
   roc: {label: "ROC(10)", lines: [["roc", "#f0b90b", "ROC"]], guides: [0]},
 };
@@ -1515,8 +1515,9 @@ function lvlHtml(s){
     ${sups}${ress}</div>`;
 }
 function indsHtml(s){
-  const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>`).join("");
-  return `<div class="box"><h3>指标状态</h3>${inds}</div>`;
+  const inds = s.inds.map(i => `<div class="kv"><span class="k">${i.f} · ${i.n}</span><span class="val">${dirTxt(i.d)} <span class="muted">${i.txt}</span></span></div>${i.desc ? `<div class="muted" style="font-size:11px;margin:-3px 0 5px">${i.desc}</div>` : ""}`).join("");
+  const note = s.inds_hidden ? `<div class="muted" style="margin-top:6px">另有 ${s.inds_hidden} 项辅助指标参与综合评分，不单独展示</div>` : "";
+  return `<div class="box"><h3>指标状态</h3>${inds}${note}</div>`;
 }
 function structHtml(s){
   const st2 = s.struct || {};

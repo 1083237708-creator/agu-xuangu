@@ -7,9 +7,9 @@
 - 日线：腾讯指数 K 线（data.get_bars，与个股同源）；北证50 腾讯只有
   1 根，改走新浪指数日 K（akshare index_zh_daily_sina，bj899050）。
   哪个指数取不到就如实不列（missing 里登记原因），不编造。
-- 指标状态标签：复用引擎 indicators.compute_indicators（57 项注册指标
-  在指数日线上的方向判定），按「文本含金叉/死叉/背离/超买/超卖/突破/
-  跌破/九转等事件词 + 方向非中性」打分取最显著 3 个。
+- 指标状态标签：复用引擎 indicators.compute_indicators（63 项注册指标
+  在指数日线上的方向判定），只从台面展示集（主流指标）里按「文本含金叉/
+  死叉/背离/超买/超卖/突破/跌破/九转等事件词 + 方向非中性」打分取最显著 3 个。
 - 量分：量比（当日量/前 5 日均量）分段映射为基分，再按量价配合调整
   （价升量增 +6 / 价跌量增 -8 / 价升量缩 -3 / 价跌量缩 +3），钳制 0-100。
 - 操作建议：均线排列 + 60 日涨跌 + 收盘与 MA60 位置的规则模板，
@@ -120,17 +120,19 @@ def _card(symbol: str, name: str, df) -> dict:
         inds = compute_indicators(df)
         bull, bear = inds.get("bull"), inds.get("bear")
 
-        def rank(item):
+        # 诊断标签只从台面展示集里挑（台面整理轮：与详情页同一口径，
+        # 国外小众指标不出现在任何用户可见处；多空计数仍为全量口径）
+        def rank(entry):
             s = 0
-            if any(w in (item.get("text") or "") for w in _EVENT_WORDS):
+            if any(w in (entry.get("txt") or "") for w in _EVENT_WORDS):
                 s += 3
-            if item.get("dir"):
+            if entry.get("d"):
                 s += 1
             return -s
 
-        picked = sorted(inds.get("list") or [], key=rank)[:3]
-        tags = [{"name": i["name"], "dir": i["dir"], "text": i["text"]}
-                for i in picked]
+        picked = sorted(inds.get("display") or [], key=rank)[:3]
+        tags = [{"name": e["n"], "dir": e["d"], "text": e["txt"]}
+                for e in picked]
     except Exception:  # noqa: BLE001
         tags = []
 
@@ -167,7 +169,7 @@ def index_diagnostics() -> dict:
         "generated_at": datetime.now(_TZ).strftime("%Y-%m-%d %H:%M"),
         "source": "腾讯指数日K（北证50 为新浪指数日K，经 AKShare）",
         "note": ("量分 = 量比基分 + 量价配合调整（口径见模块说明）；指标状态"
-                 "标签为引擎 57 项指标在指数日线上的最显著 3 项；操作建议为"
+                 "标签为引擎台面主流指标在指数日线上的最显著 3 项；操作建议为"
                  "规则模板生成，非人工判断。取不到的指数列在 missing，不补数。"),
     }
 

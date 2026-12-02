@@ -330,6 +330,17 @@ def _detail_one(data_mod, r: dict, ddir: str) -> str | None:
         "note": "ETF 不参与个股综合评分/战法/资金/筹码；K 线、副图、关键价位"
                 "与四论为个股同一引擎在 ETF 日线上的计算，仅供参考",
     }
+    # 指标状态（台面整理轮）：与个股详情同一台面口径（display/hidden），
+    # 失败只缺该段不中断详情生成。ETF 无换手序列，不注入换手率状态项。
+    try:
+        from app.indicators import compute_indicators
+
+        _inds = compute_indicators(df)
+        det["inds"] = _inds["display"]
+        det["inds_hidden"] = _inds["hidden"]
+    except Exception:  # noqa: BLE001
+        det["inds"] = []
+        det["inds_hidden"] = 0
     with open(os.path.join(ddir, f"{r['c']}.json"), "w",
               encoding="utf-8") as f:
         json.dump(det, f, ensure_ascii=False, separators=(",", ":"))
