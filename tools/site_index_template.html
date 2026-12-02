@@ -80,6 +80,13 @@
   footer{color:var(--sub); font-size:11px; text-align:center; padding:14px 16px 4px; line-height:1.6}
   .muted{color:var(--sub); font-size:12px}
   .lean{font-size:13px; font-weight:700}
+  .chips{display:flex; gap:6px; overflow-x:auto; padding:2px 2px 10px; -webkit-overflow-scrolling:touch}
+  .chips a{flex:0 0 auto; font-size:12px; color:var(--gold); border:1px solid var(--line);
+    border-radius:999px; padding:4px 10px; text-decoration:none; background:var(--card)}
+  .seatname{font-size:12px; line-height:1.5}
+  .seattag{display:inline-block; font-size:11px; color:#0b0e13; background:var(--gold);
+    border-radius:4px; padding:0 5px; margin-left:4px; font-weight:700}
+  .seatgrid{display:grid; grid-template-columns:1fr 1fr; gap:4px 14px}
 </style>
 </head>
 <body>
@@ -87,6 +94,7 @@
 <main>
   <section class="view" id="v-home"></section>
   <section class="view" id="v-intra"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></section>
+  <section class="view" id="v-lhb"><p class="muted" style="padding:16px 2px">加载龙虎榜…</p></section>
   <section class="view" id="v-search">
     <div class="searchbox"><input id="q" type="search" placeholder="输入股票名称或代码，如：茅台 / 600519" autocomplete="off"></div>
     <div id="sres"><p class="muted">全市场主板非 ST 共 <span id="total_n"></span> 只，输入即搜，点任意一只看综合分析。</p></div>
@@ -97,13 +105,15 @@
 <nav>
   <button data-v="home" class="on">总览</button>
   <button data-v="intra">盘中</button>
+  <button data-v="lhb">龙虎榜</button>
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
 </nav>
 <script>
 "use strict";
-let D = null, bySym = {}, cur = null, curData = null;
+let D = null, bySym = {}, byPlain = {}, cur = null, curData = null;
 const $ = s => document.querySelector(s);
+const escT = t => String(t == null ? "" : t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const cls = v => v == null ? "flat" : (v > 0 ? "up" : (v < 0 ? "down" : "flat"));
 const fmt = (v, d=2) => v == null ? "—" : Number(v).toFixed(d);
 const sgn = v => v == null ? "—" : (v > 0 ? "+" : "") + Number(v).toFixed(2) + "%";
@@ -171,8 +181,33 @@ function marketPanel(){
   ${fund ? `<div class="box"><h3>板块资金前排 Top 10（同花顺口径，净额）</h3>${fund}</div>` : ""}
   ${secs ? `<div class="box"><h3>板块决策榜（进攻/持有/回避）</h3>${secs}</div>` : ""}`;
 }
+/* ---------- 首页分类榜单（categories.json，构建时算好） ---------- */
+let CATS = null;
+async function loadCats(){
+  try {
+    const r = await fetch("categories.json", {cache: "no-store"});
+    if (r.ok) { CATS = await r.json(); renderHome(); }
+  } catch (e) { /* categories.json 缺失时首页只显示 Top 100 */ }
+}
+function catsPanel(){
+  if (!CATS || !CATS.boards) return "";
+  const boards = CATS.boards;
+  const chips = boards.map((b, i) =>
+    `<a href="#bd${i}">${escT(b.title)} · ${b.count}</a>`).join("");
+  const body = boards.map((b, i) => {
+    const cards = (b.codes || []).slice(0, 20)
+      .map(cd => byPlain[cd]).filter(Boolean)
+      .map(e => entryCard(e)).join("");
+    return `<h2 class="sec" id="bd${i}">${escT(b.title)}
+      <span class="muted" style="font-weight:400">共 ${b.count} 只</span></h2>
+      ${b.note ? `<p class="muted" style="margin:0 2px 6px">${escT(b.note)}</p>` : ""}
+      ${cards || '<p class="muted">该分类今日无命中（0 只）</p>'}
+      ${b.count > 20 ? `<p class="muted" style="margin:4px 2px 0">仅显示前 20 只（按综合评分排序），其余可用搜索查看</p>` : ""}`;
+  }).join("");
+  return `<h2 class="sec">分类榜单</h2><div class="chips">${chips}</div>${body}`;
+}
 function renderHome(){
-  $("#v-home").innerHTML = marketPanel() +
+  $("#v-home").innerHTML = marketPanel() + catsPanel() +
     `<h2 class="sec">全市场综合评分榜 Top 100</h2>` +
     D.top100.map((s, i) => entryCard(bySym[s], i + 1)).join("");
 }
@@ -217,6 +252,18 @@ async function loadIntra(force){
           <span class="muted" style="font-size:11px">· 共 ${b.total ?? "—"} 只</span></div></div>
       </div>
       <div class="grid" style="grid-template-columns:repeat(4,1fr)">${idxHtml}</div>
+      ${s.sentiment ? `<div class="box"><h3>盘中情绪（盘中口径）</h3>
+        <div class="kv"><span class="k">涨停 / 炸板 / 跌停</span><span class="val"><span class="up">${s.sentiment.limit_up ?? "—"}</span> / ${s.sentiment.broken ?? "—"} / <span class="down">${s.sentiment.limit_down ?? "—"}</span></span></div>
+        <div class="kv"><span class="k">炸板率</span><span class="val">${s.sentiment.broken_rate == null ? "—" : fmt(s.sentiment.broken_rate, 1) + "%"}</span></div>
+        <div class="kv"><span class="k">最高连板</span><span class="val">${s.sentiment.max_ladder ?? "—"} 板</span></div>
+        <div class="kv"><span class="k">晋级率（昨涨停今续板）</span><span class="val">${s.sentiment.promote_rate == null ? "—" : fmt(s.sentiment.promote_rate, 1) + "%"}<span class="muted">（昨涨停 ${s.sentiment.prev_count ?? "—"} 只）</span></span></div>
+        <div class="kv"><span class="k">昨涨停今日平均涨幅</span><span class="val ${cls(s.sentiment.prev_avg_chg)}">${s.sentiment.prev_avg_chg == null ? "—" : sgn(s.sentiment.prev_avg_chg)}</span></div>
+        <div class="muted" style="margin-top:4px;line-height:1.6">${escT(s.sentiment.caliber || "")}</div></div>`
+      : `<div class="box"><h3>盘中情绪</h3><div class="muted">情绪数据缺失（四池抓取失败）</div></div>`}
+      ${(s.sector_funds && s.sector_funds.length) ? `<div class="box"><h3>行业资金盘中榜 Top 10（同花顺口径，净额）</h3>` +
+        s.sector_funds.map((x, i) => `<div class="kv"><span class="k">${i + 1}. ${escT(x.name)}（领涨 ${escT(x.leader || "—")}）</span>
+          <span class="val"><span class="${cls(x.net_yi)}" style="font-weight:700">${x.net_yi > 0 ? "+" : ""}${fmt(x.net_yi)}亿</span>
+          <span class="muted">板块 ${sgn(x.chg)}</span></span></div>`).join("") + `</div>` : ""}
       ${(s.seal_top && s.seal_top.length) ? `<h2 class="sec">涨停封单榜 Top 20（买一封单额）</h2>` +
         s.seal_top.map((r, i) => `<div class="card" onclick="openDetail('${r.s}')">
           <div class="rank">${i + 1}</div>
@@ -232,10 +279,64 @@ async function loadIntra(force){
       <h2 class="sec">成交额榜 Top 50</h2>${list(s.top_amount, "amt")}
       <h2 class="sec">换手率榜 Top 30</h2>${list(s.top_turnover, "turn")}
       <h2 class="sec">跌幅榜 Top 30</h2>${list(s.top_losers, "pct")}
+      ${(s.news && s.news.length) ? `<h2 class="sec">新闻流（财联社电报）</h2>` +
+        s.news.map(n => `<div class="ref-item"><span class="dt">${escT(n.t)}</span>${n.good ? '<span class="bulltag">利好</span>' : ""}<br>${escT(n.title)}</div>`).join("") +
+        `<p class="muted" style="margin-top:6px;line-height:1.6">「利好」仅为标题关键词标记（中标/签约/增持/回购/预增/扭亏/获批/订单/合作/分红），未经核实；公司消息以巨潮公告为准。</p>`
+      : `<h2 class="sec">新闻流（财联社电报）</h2><p class="muted">新闻数据缺失（电报抓取失败）</p>`}
       ${s.order_book_note ? `<p class="muted" style="margin-top:10px">${s.order_book_note}</p>` : ""}`;
   } catch (e) {
-    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（交易时段每半小时更新一次，收盘后为收盘快照）。</p>';
+    $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（交易时段约 2–5 分钟更新一次，GitHub 调度可能延迟；15:00 后为收盘定格快照）。</p>';
   }
+}
+
+/* ---------- 龙虎榜整版（lhb.json） ---------- */
+let lhbLoaded = false, LHB = null, lhbMainOnly = true;
+const wanTxt = v => v == null ? "—" : (Math.abs(v) >= 10000 ? (v / 10000).toFixed(2) + "亿" : fmt(v, 0) + "万");
+function seatLine(x){
+  const amt = [];
+  if (x.buy_wan != null) amt.push("买 " + wanTxt(x.buy_wan));
+  if (x.sell_wan != null) amt.push("卖 " + wanTxt(x.sell_wan));
+  return `<div class="seatname">${escT(x.name)}${x.tag ? `<span class="seattag" title="${escT(x.style || "")}">${escT(x.tag)}</span>` : ""}<br><span class="muted">${amt.join(" · ") || "—"}</span></div>`;
+}
+function lhbRecordHtml(rec){
+  const seats = rec.seats ? `<div class="muted" style="margin:6px 0 2px">买入前五席位</div>
+    ${(rec.seats.buy || []).map(seatLine).join("") || '<div class="muted">无</div>'}
+    <div class="muted" style="margin:6px 0 2px">卖出前五席位</div>
+    ${(rec.seats.sell || []).map(seatLine).join("") || '<div class="muted">无</div>'}`
+    : '<div class="muted" style="margin-top:6px">席位明细缺失</div>';
+  const inst = rec.institution ? `<div class="kv"><span class="k">机构席位净额（汇总）</span><span class="val ${cls(rec.institution.net_wan)}">${wanTxt(rec.institution.net_wan)}</span></div>` : "";
+  return `<div style="border-top:1px solid var(--line);padding-top:8px;margin-top:8px">
+    <div style="font-size:13px;line-height:1.5">${escT(rec.reason)}</div>
+    <div class="kv"><span class="k">龙虎榜净买额</span><span class="val ${cls(rec.net_wan)}" style="font-weight:700">${wanTxt(rec.net_wan)}</span></div>
+    <div class="kv"><span class="k">成交额 / 买入 / 卖出</span><span class="val">${wanTxt(rec.deal_wan)} / ${wanTxt(rec.buy_wan)} / ${wanTxt(rec.sell_wan)}</span></div>
+    ${inst}${seats}</div>`;
+}
+async function loadLhb(force){
+  if (lhbLoaded && !force) { renderLhb(); return; }
+  try {
+    const r = await fetch("lhb.json", {cache: "no-store"});
+    if (!r.ok) throw new Error("http " + r.status);
+    LHB = await r.json(); lhbLoaded = true; renderLhb();
+  } catch (e) {
+    $("#v-lhb").innerHTML = '<p class="muted" style="padding:16px 2px">暂无龙虎榜数据（官方榜单于交易日傍晚发布，晚间约 18:00 更新当日榜）。</p>';
+  }
+}
+function renderLhb(){
+  if (!LHB) return;
+  const stocks = (LHB.stocks || []).filter(x => !lhbMainOnly || x.mb !== false);
+  $("#v-lhb").innerHTML = `
+    <p class="muted" style="margin:2px 2px 4px">榜单日期 <b style="color:var(--gold)">${escT(LHB.date || "—")}</b> · 生成于 ${escT(LHB.generated_at || "—")}</p>
+    <p class="muted" style="margin:0 2px 8px;line-height:1.6">来源：${escT(LHB.source || "")}。席位标签来自 UZI 游资席位百科匹配，匹配不上显示营业部全名；「机构专用」「沪股通专用」为席位原名。官方榜单傍晚发布：15:35 日构建放最近交易日榜，晚间约 18:00 刷新当日榜，页面日期即榜单实际日期。</p>
+    <label class="muted" style="display:block;margin:0 2px 10px"><input type="checkbox" id="lhbMb" ${lhbMainOnly ? "checked" : ""}> 只看主板非 ST（全市场共 ${LHB.count ?? (LHB.stocks || []).length} 只上榜）</label>
+    ${stocks.map(x => {
+      const e = byPlain[x.c];
+      const head = `<div class="grow"><div class="nm">${escT(x.n)}${x.mb === false ? '<span class="tag">非主板</span>' : ""}</div>
+        <div class="cd">${x.c} · 当日涨跌 <span class="${cls(x.chg)}">${sgn(x.chg)}</span></div></div>`;
+      return `<div class="box">${e ? `<div class="card" style="box-shadow:none;padding:0;margin:0" onclick="openDetail('${e.s}')">${head}<div class="price"><div class="p">${fmt(e.p)}</div><div class="chg ${cls(e.chg)}">${sgn(e.chg)}</div></div></div>` : `<div style="display:flex">${head}</div>`}
+      ${(x.records || []).map(lhbRecordHtml).join("")}</div>`;
+    }).join("") || '<p class="muted">该范围下无上榜股票。</p>'}`;
+  const cb = $("#lhbMb");
+  if (cb) cb.addEventListener("change", () => { lhbMainOnly = cb.checked; renderLhb(); });
 }
 
 let searchTimer = null;
@@ -342,6 +443,27 @@ function renderDetail(){
     ${lvTxt("日线", cp.levels && cp.levels.day)}${lvTxt("30分钟", cp.levels && cp.levels.m30)}
     <div class="muted" style="margin-top:4px">独立证据段，不计入综合评分（仅评分榜 Top 100 计算）</div>`
     : `<div class="muted">${cp.note || "精算数据缺失"}</div>`}</div>` : "";
+  const st2 = s.struct || {};
+  const ladder = (st2.ladder || []).map(x => `<span class="pill">${x.k} · ${fmt(x.v)}</span>`).join("");
+  const swings = (st2.swings || []).map(x => `<div class="kv"><span class="k">${x.d} ${x.t === "H" ? "摆动高点" : "摆动低点"}</span><span class="val">${fmt(x.p)}</span></div>`).join("");
+  const structBlock = (ladder || swings) ? `<div class="box"><h3>结构理论（江恩阶梯 · 道氏摆动）</h3>
+    ${ladder ? `<div class="muted" style="margin-bottom:6px">江恩八分位阶梯（锚段 ${esc(st2.gann_anchor || "")}，0/8 与 8/8 为阶梯两端外推）</div><div style="line-height:2">${ladder}</div>
+    <div class="kv" style="margin-top:6px"><span class="k">九方图关键位</span><span class="val">压力 ${fmt(st2.sq9_res)} / 支撑 ${fmt(st2.sq9_sup)}</span></div>` : ""}
+    ${swings ? `<div class="muted" style="margin:${ladder ? "10px" : "0"} 0 4px">道氏摆动序列（近 8 个）· ${esc(st2.dow_state || "")}${st2.dow_phase ? " · " + esc(st2.dow_phase) : ""}${st2.dow_rev != null ? " · 反转确认价 " + fmt(st2.dow_rev) : ""}</div>${swings}` : ""}</div>` : "";
+  const lb = s.lhb;
+  const lbRec = rec => `<div style="border-top:1px solid var(--line);padding-top:8px;margin-top:8px">
+      <div style="font-size:13px;line-height:1.5"><b>${esc(rec.d)}</b> · ${esc(rec.reason)}</div>
+      <div class="kv"><span class="k">净买额 / 换手率</span><span class="val"><span class="${cls(rec.net_wan)}">${wanTxt(rec.net_wan)}</span> · ${rec.turnover == null ? "—" : fmt(rec.turnover) + "%"}</span></div>
+      ${rec.d === lb.latest_date
+        ? (rec.seats ? `<div class="muted" style="margin:6px 0 2px">买入前五席位</div>${(rec.seats.buy || []).map(seatLine).join("") || '<div class="muted">无</div>'}<div class="muted" style="margin:6px 0 2px">卖出前五席位</div>${(rec.seats.sell || []).map(seatLine).join("") || '<div class="muted">无</div>'}${rec.institution ? `<div class="kv"><span class="k">机构席位净额（汇总）</span><span class="val ${cls(rec.institution.net_wan)}">${wanTxt(rec.institution.net_wan)}</span></div>` : ""}`
+                     : '<div class="muted" style="margin-top:4px">席位明细缺失</div>')
+        : '<div class="muted" style="margin-top:4px">席位明细仅提供最近上榜日</div>'}</div>`;
+  const lhbBlock = `<div class="box"><h3>龙虎榜（近 5 个交易日）</h3>
+    ${!lb ? '<div class="muted">龙虎榜数据缺失</div>'
+      : !lb.source_ok ? `<div class="muted">${esc(lb.note || "龙虎榜数据源未取到（缺失）")}</div>`
+      : !(lb.records || []).length ? '<div class="muted">近5日未上龙虎榜</div>'
+      : lb.records.map(lbRec).join("")}
+    <div class="muted" style="margin-top:6px;line-height:1.6">数据：东方财富数据中心；席位标签来自 UZI 游资席位百科匹配，匹配不上显示营业部全名。整版榜单见底部「龙虎榜」页。</div></div>`;
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
       <span class="nm" style="font-size:19px">${s.name}</span><span class="muted">${s.plain} · ${s.date}</span>
@@ -349,7 +471,8 @@ function renderDetail(){
     <div style="display:flex;align-items:baseline;gap:10px;margin:0 2px 10px">
       <span style="font-size:26px;font-weight:800" class="${cls(s.chg)}">${fmt(s.close)}</span>
       <span class="chg ${cls(s.chg)}" style="font-size:15px">${sgn(s.chg)}</span>
-      <span class="lean" style="color:${scoreColor(sc.c)}">${sc.lean}</span></div>
+      <span class="lean" style="color:${scoreColor(sc.c)}">${sc.lean}</span>
+      <span class="muted">数据日期 ${s.data_date || s.date}${s.fresh === "live" ? "（日线源滞后，已用实时行情合成当日）" : (s.fresh === "stale" ? "（日线源滞后，此为数据实际日期）" : "")}</span></div>
     <div class="grid">
       <div class="cell"><div class="k">今开</div><div class="v">${fmt(s.open)}</div></div>
       <div class="cell"><div class="k">最高</div><div class="v up">${fmt(s.high)}</div></div>
@@ -380,7 +503,9 @@ function renderDetail(){
       <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
       <div class="muted" style="margin:8px 0 6px">战法命中</div>${strats}</div>
     <div class="box"><h3>四论研判</h3>${ths}</div>
+    ${structBlock}
     ${chanpBlock}
+    ${lhbBlock}
     ${capBlock}
     ${decBlock}
     <div class="box"><h3>公告与新闻（参考）</h3>
@@ -396,6 +521,7 @@ function switchView(v){
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   window.scrollTo(0, 0);
   if (v === "intra") loadIntra(false);
+  if (v === "lhb") loadLhb(false);
   if (v === "detail" && !curData) $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>';
   if (v === "search") setTimeout(() => $("#q").focus(), 50);
 }
@@ -404,7 +530,7 @@ document.querySelectorAll("nav button").forEach(b =>
 
 fetch("index.json").then(r => r.json()).then(d => {
   D = d;
-  D.search.forEach(e => bySym[e.s] = e);
+  D.search.forEach(e => { bySym[e.s] = e; byPlain[e.c] = e; });
   $("#total_n").textContent = D.stats.ok;
   $("#idxrow").innerHTML = D.indices.map(ix =>
     `<div class="idx"><div class="nm">${ix.name}</div>
@@ -416,6 +542,7 @@ fetch("index.json").then(r => r.json()).then(d => {
   });
   renderHome();
   loadMarket();
+  loadCats();
   switchView("home");
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
     生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v2（形态/技术/四论/战法/资金综合评分 + 情绪/外围/板块决策）· 仅供研究，不构成投资建议`;

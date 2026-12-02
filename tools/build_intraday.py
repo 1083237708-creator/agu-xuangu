@@ -132,6 +132,187 @@ def fetch_quotes(symbols: list[str]) -> dict[str, list[str]]:
     return all_q
 
 
+GOOD_KW = ("中标", "签约", "增持", "回购", "预增", "扭亏", "获批", "订单",
+           "合作", "分红")
+
+
+def _intraday_sentiment() -> dict | None:
+    """盘中情绪快照（push2ex 四池盘中口径）：涨停数/炸板率/最高连板/晋级率。
+
+    与盘后 app/sentiment.py 的全量情绪周期评分是两套口径：这里只报四池
+    原始量，不算综合分。失败返回 None（页面标缺失）。
+    """
+    try:
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        from app.sentiment import fetch_pools
+
+        pools = fetch_pools(datetime.now(CST).strftime("%Y%m%d"))
+        # push2ex 单池瞬时失败时该池 tc=None、rows=[]：整组重试一次；
+        # 仍失败的池按缺失处理（None），绝不把失败误读成 0。
+        if any((pools.get(k) or {}).get("tc") is None
+               for k in ("zt", "zb", "dt", "prev")):
+            time.sleep(2)
+            pools2 = fetch_pools(datetime.now(CST).strftime("%Y%m%d"))
+            for k in ("zt", "zb", "dt", "prev"):
+                if (pools.get(k) or {}).get("tc") is None \
+                        and (pools2.get(k) or {}).get("tc") is not None:
+                    pools[k] = pools2[k]
+        zt, zb, dt, prev = (pools.get(k) or {} for k in ("zt", "zb", "dt", "prev"))
+        zt_rows, prev_rows = zt.get("rows") or [], prev.get("rows") or []
+        n_zt = int(zt["tc"]) if zt.get("tc") is not None else len(zt_rows)
+        n_zb = int(zb["tc"]) if zb.get("tc") is not None else None
+        n_dt = int(dt["tc"]) if dt.get("tc") is not None else None
+        zt_codes = {str(r.get("code")) for r in zt_rows}
+        prev_codes = [str(r.get("code")) for r in prev_rows]
+        promoted = sum(1 for cd in prev_codes if cd in zt_codes)
+        prev_chgs = [r.get("chg") for r in prev_rows if r.get("chg") is not None]
+        return {
+            "limit_up": n_zt, "broken": n_zb, "limit_down": n_dt,
+            "broken_rate": round(n_zb / (n_zt + n_zb) * 100, 1)
+            if (n_zb is not None and (n_zt + n_zb)) else None,
+            "max_ladder": max((int(r.get("lbc") or 0) for r in zt_rows),
+                              default=0),
+            "promote_rate": round(promoted / len(prev_codes) * 100, 1)
+            if prev_codes else None,
+            "prev_count": int(prev["tc"]) if prev.get("tc") is not None
+            else len(prev_codes),
+            "prev_avg_chg": round(sum(prev_chgs) / len(prev_chgs), 2)
+            if prev_chgs else None,
+            "caliber": "盘中口径：东财 push2ex 涨停/炸板/跌停/昨涨停四池实时"
+                       "抓取的原始量；与盘后 sentiment.py 全量情绪周期评分"
+                       "（收盘定版）口径不同",
+        }
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 盘中情绪抓取失败：{str(e)[:100]}", flush=True)
+        return None
+
+
+def _cls_news(limit: int = 30) -> list[dict]:
+    """财联社电报最近 limit 条：cls.cn roll API 直连优先（可翻页到 30 条），
+    失败兜底 AKShare stock_news_global_cls（固定 20 条）。
+
+    每条 {t 时间, title 标题/正文摘录, good 利好关键词命中}。利好仅按标题
+    关键词（中标/签约/增持/回购/预增/扭亏/获批/订单/合作/分红）机械标注，
+    未经核实；公司消息以巨潮公告为准。两路都失败返回空列表（页面标缺失）。
+    """
+    import hashlib
+    from urllib.parse import urlencode
+
+    items: list[dict] = []
+    last_time = ""
+    try:
+        sess = requests.Session()
+        while len(items) < limit:
+            params = {"app": "CailianpressWeb", "category": "", "os": "web",
+                      "refresh_type": "1", "rn": "20", "sv": "8.4.6",
+                      "last_time": last_time}
+            qs = urlencode(sorted(params.items()))
+            sign = hashlib.md5(hashlib.sha1(qs.encode()).hexdigest()
+                               .encode()).hexdigest()
+            r = sess.get("https://www.cls.cn/v1/roll/get_roll_list",
+                         params={**params, "sign": sign},
+                         headers={"User-Agent": "Mozilla/5.0",
+                                  "Referer": "https://www.cls.cn/telegraph"},
+                         timeout=8)
+            roll = ((r.json().get("data") or {}).get("roll_data")) or []
+            if not roll:
+                break
+            for it in roll:
+                text = (it.get("title") or it.get("content") or "").strip()
+                if not text:
+                    continue
+                ct = it.get("ctime") or 0
+                items.append({
+                    "t": datetime.fromtimestamp(ct, CST).strftime("%H:%M")
+                    if ct else "",
+                    "title": text[:120],
+                    "good": any(k in text for k in GOOD_KW),
+                })
+                last_time = str(ct)
+            if len(roll) < 20:
+                break
+        if items:
+            return items[:limit]
+        raise RuntimeError("直连 roll API 返回空")
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 财联社直连失败（{str(e)[:80]}），改走 AKShare 兜底",
+              flush=True)
+    try:
+        import akshare as ak
+
+        df = ak.stock_news_global_cls()
+        out: list[dict] = []
+        for _, row in df.iterrows():
+            text = str(row.get("标题") or "").strip() \
+                or str(row.get("内容") or "").strip()
+            if not text:
+                continue
+            t = str(row.get("发布时间") or "")[11:16] \
+                if len(str(row.get("发布时间") or "")) >= 16 else ""
+            out.append({"t": t, "title": text[:120],
+                        "good": any(k in text for k in GOOD_KW)})
+        return out[:limit]
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 财联社电报抓取失败：{str(e)[:100]}", flush=True)
+        return []
+
+
+def _sector_funds() -> list[dict]:
+    """同花顺行业资金盘中榜 Top10（与 app/capital.py 同口径）。失败返回 []。"""
+    try:
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        from app.capital import sector_ranking
+
+        ranking = sector_ranking(force=True) or []
+        return [{"name": x["industry"], "net_yi": x["net_yi"],
+                 "chg": x["chg"], "leader": x["leader"]}
+                for x in ranking[:10]]
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 行业资金榜抓取失败：{str(e)[:100]}", flush=True)
+        return []
+
+
+def fetch_overseas() -> dict | None:
+    """外围行情（与 market.json 的 overseas 段同结构，app/overseas 同源）。"""
+    try:
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)
+        from app.overseas import get_overseas
+
+        return get_overseas()
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 外围行情抓取失败：{str(e)[:100]}", flush=True)
+        return None
+
+
+def update_overseas_only(out_dir: str) -> bool:
+    """夜间模式：只更新 <out>/market.json 的 overseas 段，不动其他文件。
+
+    供 21:30–04:00 美股时段低频班次使用；market.json 不存在或外围抓取
+    失败时不写文件、返回 False（工作流据此跳过部署，绝不覆盖日间数据）。
+    """
+    path = os.path.join(out_dir, "market.json")
+    ov = fetch_overseas()
+    if not ov:
+        return False
+    market: dict = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                market = json.load(f) or {}
+        except Exception:  # noqa: BLE001
+            market = {}
+    market["overseas"] = ov
+    market["generated_at"] = datetime.now(CST).strftime("%Y-%m-%d %H:%M")
+    os.makedirs(out_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(market, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"[done] market.json overseas 段已更新 → {path}", flush=True)
+    return True
+
+
 def build_snapshot(prev_seal: dict | None = None) -> dict:
     """拉全市场行情并组装快照 dict。解析数不足 MIN_COUNT 时抛 RuntimeError。
 
@@ -211,9 +392,12 @@ def build_snapshot(prev_seal: dict | None = None) -> dict:
                         "chg": round(pct, 2) if pct is not None else None})
 
     by_pct = sorted(rows, key=lambda r: -r["pct"])
+    now_cst = datetime.now(CST)
     snap = {
-        "generated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"),
-        "mode": "live",
+        "generated_at": now_cst.strftime("%Y-%m-%d %H:%M:%S"),
+        # 15:00 后生成的快照即收盘定格（价格为当日最终行情）
+        "mode": "close" if (now_cst.hour * 60 + now_cst.minute) >= 15 * 60
+        else "live",
         "indices": indices,
         "breadth": {"total": len(rows), "up": up, "down": down,
                     "flat": len(rows) - up - down},
@@ -228,6 +412,9 @@ def build_snapshot(prev_seal: dict | None = None) -> dict:
         "seal_top": seal_rows[:20],
         "seal_book": seal_book,
         "order_alerts": order_alerts,
+        "sentiment": _intraday_sentiment(),
+        "news": _cls_news(30),
+        "sector_funds": _sector_funds(),
         "order_book_note": ("盘口口径：腾讯五档快照（买一价/买一量）+内外盘字段；"
                             "免费源无逐笔 Level-2，封单额=买一价×买一量×100，为快照近似"),
     }
@@ -249,8 +436,14 @@ def main() -> None:
     ap.add_argument("--out", default=os.path.join(ROOT, "site"),
                     help="输出目录（写入 <out>/intraday.json）")
     ap.add_argument("--min-count", type=int, default=MIN_COUNT)
+    ap.add_argument("--overseas-only", action="store_true",
+                    help="夜间模式：只更新 market.json 的 overseas 段后退出")
     args = ap.parse_args()
     MIN_COUNT = args.min_count
+    if args.overseas_only:
+        if not update_overseas_only(args.out):
+            print("[warn] 外围更新失败，market.json 未改动", flush=True)
+        return
     path = os.path.join(args.out, "intraday.json")
     prev_seal = None
     if os.path.exists(path):  # 读上一份快照的封单簿作骤减对比基准（覆盖前）

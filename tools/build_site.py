@@ -36,6 +36,15 @@ import sys  # noqa: E402
 
 sys.path.insert(0, ROOT)
 
+try:
+    from zoneinfo import ZoneInfo
+
+    CST = ZoneInfo("Asia/Shanghai")
+except Exception:  # noqa: BLE001
+    from datetime import timezone
+
+    CST = timezone.utc
+
 HOLDINGS = {"603278", "002820", "000889"}  # 大业股份 / 桂发祥 / 中嘉博创
 CHART_DAYS = 130
 CODES_FILE = os.path.join(ROOT, "tools", "mainboard_codes.txt")
@@ -79,6 +88,214 @@ def _pct(close_series, n: int) -> float | None:
     return _r2((float(close_series.iloc[-1]) / float(close_series.iloc[-1 - n]) - 1) * 100)
 
 
+_QQ_H = {"Referer": "https://gu.qq.com/", "User-Agent": "Mozilla/5.0"}
+
+
+def _expected_trade_date(now: datetime | None = None) -> date:
+    """预期交易日：今天是工作日且已过 09:25 → 今天；否则上一个工作日。
+
+    法定节假日不在此处理（无免费日历源）：守卫另有腾讯行情时间戳校验兜底，
+    行情日期 ≠ 预期日期时不合成、标 stale，日期以真实数据为准。
+    注意：必须按 Asia/Shanghai 判断（本机/Actions 均为 UTC，本地时间会
+    把盘后误判成未开盘——2026-12-02 子集实测抓到的 bug）。
+    """
+    now = now or datetime.now(CST).replace(tzinfo=None)
+    d = now.date()
+    if d.weekday() < 5 and (now.hour * 60 + now.minute) >= 9 * 60 + 25:
+        return d
+    d -= timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def _freshness_guard(symbol: str, data_mod) -> dict:
+    """数据新鲜度守卫（2026-12-02 价格慢一天事故的防再犯机制）。
+
+    校验日线最后一根 bar 是否达到预期交易日；落后时拉实时行情
+    （_quote_bar：腾讯 qt 优先、新浪 hq 兜底）合成当日 bar 并回写 data
+    层缓存文件——analyze() 随后读到的即补齐后的序列。行情日期 ≠ 预期
+    交易日（节假日/行情未更新）时拒绝合成、标 stale：宁可日期旧，
+    也不许旧价冒充新日期。
+    返回 {"data_date", "fresh": ok|live|stale, "expected"}。
+    """
+    exp = _expected_trade_date()
+    info = {"data_date": "", "fresh": "ok", "expected": exp.isoformat()}
+    try:
+        df = data_mod.get_bars(symbol, count=260)
+        last_d = df["date"].iloc[-1].date()
+        info["data_date"] = last_d.isoformat()
+        if last_d >= exp:
+            return info
+    except Exception:  # noqa: BLE001
+        return info  # 取数本身失败：交给 analyze 去报错，守卫不掩盖
+    info["fresh"] = "stale"
+    bar = _quote_bar(symbol, exp)
+    if bar is None:
+        return info
+    try:
+        import pandas as pd
+
+        row = {"date": pd.Timestamp(exp), **bar}
+        df2 = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+        df2.to_csv(os.path.join(data_mod.CACHE_DIR, f"{symbol}.csv"), index=False)
+        info["data_date"] = exp.isoformat()
+        info["fresh"] = "live"
+    except Exception:  # noqa: BLE001
+        pass
+    return info
+
+
+def _quote_bar(symbol: str, exp: date) -> dict | None:
+    """实时行情 → 当日 bar（open/close/high/low/volume，成交量统一为手）。
+
+    腾讯 qt.gtimg.cn 优先（字段 [5]今开 [3]现价 [33]最高 [34]最低 [6]量(手)
+    [30]时间戳）；新浪 hq.sinajs.cn 兜底（字段 [1]今开 [3]现价 [4]最高
+    [5]最低 [8]量(股)→÷100 手 [30]日期）——2026-12-02 实测本机出口到
+    qt.gtimg.cn 一度整体超时、hq.sinajs.cn 正常，故双源。两家的日期都
+    必须等于预期交易日才采用，否则返回 None（拒绝合成）。
+    """
+    import requests as _rq
+
+    try:
+        r = _rq.get(f"https://qt.gtimg.cn/q={symbol}", headers=_QQ_H, timeout=6)
+        parts = r.content.decode("gbk", errors="ignore").split("~")
+        if len(parts) > 34 and parts[30][:8] == exp.strftime("%Y%m%d"):
+            bar = {"open": float(parts[5]), "close": float(parts[3]),
+                   "high": float(parts[33]), "low": float(parts[34]),
+                   "volume": float(parts[6])}
+            if bar["close"] > 0:
+                return bar
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        r = _rq.get(f"https://hq.sinajs.cn/list={symbol}",
+                    headers={"Referer": "https://finance.sina.com.cn",
+                             "User-Agent": "Mozilla/5.0"}, timeout=6)
+        body = r.content.decode("gbk", errors="ignore")
+        f = body.split('"')[1].split(",") if '"' in body else []
+        if len(f) > 31 and f[30] == exp.isoformat():
+            bar = {"open": float(f[1]), "close": float(f[3]),
+                   "high": float(f[4]), "low": float(f[5]),
+                   "volume": float(f[8]) / 100.0}
+            if bar["close"] > 0:
+                return bar
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _build_struct(r: dict, df) -> dict:
+    """结构理论面板数据：江恩八分位阶梯（由 theories.gann.eighths 反推区间
+    [lo, hi] 后补齐 0/8 与 8/8 两端）+ 道氏摆动序列（最近 8 个摆动点带日期）。"""
+    th = r.get("theories") or {}
+    gann, dow = th.get("gann") or {}, th.get("dow") or {}
+    eighths = gann.get("eighths") or {}
+    ladder = []
+    vals = [eighths.get(f"{k}/8") for k in range(1, 8)]
+    vals = [v for v in vals if v is not None]
+    if len(vals) >= 2:
+        step = (vals[-1] - vals[0]) / (len(vals) - 1)
+        lo = vals[0] - step
+        ladder = [{"k": f"{k}/8", "v": round(lo + step * k, 2)} for k in range(9)]
+    swings = []
+    try:
+        from app.patterns import _swing_points
+
+        for idx, typ, price in _swing_points(df, win=5)[-8:]:
+            swings.append({"d": df["date"].iloc[idx].strftime("%Y-%m-%d"),
+                           "t": typ, "p": round(float(price), 2)})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"ladder": ladder,
+            "gann_anchor": gann.get("anchor"),
+            "sq9_res": gann.get("sq9_key_resistance"),
+            "sq9_sup": gann.get("sq9_key_support"),
+            "dow_state": dow.get("state"), "dow_phase": dow.get("phase"),
+            "dow_rev": dow.get("reversal_price"), "swings": swings}
+
+
+def _signal_flags(r: dict, df) -> tuple[list[str], list[str]]:
+    """指标信号与公式选股标记（全部日线自算，定义与 categories.json 注脚一致）。
+
+    信号：td_buy 神奇九转买入（指标表 td9 dir>0）/ macd_cross DIF 今日上穿
+    DEA / boll_break 收盘上穿布林上轨(20,2) / rsi_rebound RSI(14) 昨<30 今
+    拐头 / kdj_cross K 上穿 D 且 K<50 / vol_break60 上穿 MA60 且量比≥1.5。
+    公式：break60 上穿 MA60 且量比≥1.8 / pullback20 缩量回踩 MA20 不破 /
+    macd_zero_cross 零轴上金叉 / sanxian 三线开花(20/120/250) /
+    nianhe 均线粘合放量突破。
+    """
+    import numpy as np
+
+    sigs: list[str] = []
+    formulas: list[str] = []
+    if len(df) < 65:
+        return sigs, formulas
+    c, v = df["close"], df["volume"]
+    for it in r["indicators"]["list"]:
+        if it.get("key") == "td9" and (it.get("dir") or 0) > 0:
+            sigs.append("td_buy")
+            break
+    dif = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+    dea = dif.ewm(span=9, adjust=False).mean()
+    cross_macd = bool(dif.iloc[-2] <= dea.iloc[-2] and dif.iloc[-1] > dea.iloc[-1])
+    if cross_macd:
+        sigs.append("macd_cross")
+        if dif.iloc[-1] > 0 and dea.iloc[-1] > 0:
+            formulas.append("macd_zero_cross")
+    mid = c.rolling(20).mean()
+    upper = mid + 2 * c.rolling(20).std()
+    if bool(c.iloc[-2] <= upper.iloc[-2] and c.iloc[-1] > upper.iloc[-1]):
+        sigs.append("boll_break")
+    delta = c.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
+    rsi = 100 - 100 / (1 + gain / loss.replace(0, np.nan))
+    if len(rsi.dropna()) > 2 and rsi.iloc[-2] < 30 and rsi.iloc[-1] > rsi.iloc[-2]:
+        sigs.append("rsi_rebound")
+    low9 = df["low"].rolling(9).min()
+    high9 = df["high"].rolling(9).max()
+    rsv = (c - low9) / (high9 - low9).replace(0, np.nan) * 100
+    kk = rsv.ewm(alpha=1 / 3, adjust=False).mean()
+    dd = kk.ewm(alpha=1 / 3, adjust=False).mean()
+    if bool(kk.iloc[-2] <= dd.iloc[-2] and kk.iloc[-1] > dd.iloc[-1]
+            and kk.iloc[-1] < 50):
+        sigs.append("kdj_cross")
+    ma20 = c.rolling(20).mean()
+    ma60 = c.rolling(60).mean()
+    vol5 = float(v.iloc[-6:-1].mean()) if len(v) >= 6 else 0.0
+    vr = float(v.iloc[-1]) / vol5 if vol5 > 0 else 0.0
+    cross60 = bool(c.iloc[-2] <= ma60.iloc[-2] and c.iloc[-1] > ma60.iloc[-1])
+    if cross60 and vr >= 1.5:
+        sigs.append("vol_break60")
+    if cross60 and vr >= 1.8:
+        formulas.append("break60")
+    if ma20.iloc[-1] > ma20.iloc[-6] and c.iloc[-1] > ma60.iloc[-1]:
+        touched = any(float(df["low"].iloc[i]) <= float(ma20.iloc[i]) * 1.02
+                      and float(df["low"].iloc[i]) >= float(ma20.iloc[i]) * 0.985
+                      for i in (-3, -2, -1))
+        if touched and c.iloc[-1] >= ma20.iloc[-1] and float(v.iloc[-1]) <= 0.7 * vol5:
+            formulas.append("pullback20")
+    if len(df) >= 255:
+        ma120 = c.rolling(120).mean()
+        ma250 = c.rolling(250).mean()
+        if not np.isnan(ma250.iloc[-1]) and ma250.iloc[-1] > 0:
+            spread = max(ma120.iloc[-1], ma250.iloc[-1]) \
+                / min(ma120.iloc[-1], ma250.iloc[-1]) - 1
+            if spread < 0.03 and ma20.iloc[-1] > ma120.iloc[-1] \
+                    and ma20.iloc[-1] > ma250.iloc[-1] \
+                    and ma20.iloc[-1] > ma20.iloc[-6] and c.iloc[-1] > ma20.iloc[-1]:
+                formulas.append("sanxian")
+    ma5 = c.rolling(5).mean()
+    ma10 = c.rolling(10).mean()
+    lines_y = [ma5.iloc[-2], ma10.iloc[-2], ma20.iloc[-2], ma60.iloc[-2]]
+    if max(lines_y) / min(lines_y) - 1 < 0.04 \
+            and c.iloc[-1] > max(ma5.iloc[-1], ma10.iloc[-1],
+                                 ma20.iloc[-1], ma60.iloc[-1]) and vr >= 1.5:
+        formulas.append("nianhe")
+    return sigs, formulas
+
+
 def _build_chart(data_mod, symbol: str) -> dict | None:
     df = data_mod.get_bars(symbol, count=CHART_DAYS + 80)
     if len(df) < 30:
@@ -106,14 +323,35 @@ def _process_one(symbol: str):
         from app import data as data_mod
         from app.analyze import analyze
 
+        guard = _freshness_guard(symbol, data_mod)
         r = analyze(symbol, count=260, with_chan_precision=False)
         df = data_mod.get_bars(symbol, count=260)
         last = df.iloc[-1]
         th = r["theories"]
+        # —— 分类榜单原料（形态分组复刻 screen.screen_patterns 的补组规则） ——
+        groups = {h.get("group", "") for h in r["patterns"]["hits"] if h.get("group")}
+        if "底背驰" in ((th.get("chan") or {}).get("last_signal") or ""):
+            groups.add("底背离与底部形态")
+        if r["change_pct"] >= 9.5 or "涨停打板式" in r["strategies"]["hits"]:
+            groups.add("涨停跟随")
+        tac_names = [h["name"] for h in r["patterns"]["hits"]
+                     if h.get("kind") == "图形战法"]
+        hit_names = {h["name"] for h in r["patterns"]["hits"]}
+        # 战法榜引用已有形态（不重复实现）：出水芙蓉/多头排列/断头铡刀/红三兵
+        if "蛟龙出海(一阳穿三线)" in hit_names:
+            tac_names.append("出水芙蓉")
+        if "多头排列" in hit_names:
+            tac_names.append("均线多头排列")
+        if "断头铡刀(一阴破三线)" in hit_names:
+            tac_names.append("断头铡刀")
+        if any(nm.upper().startswith("3WHITESOLDIERS") for nm in hit_names):
+            tac_names.append("红三兵")
+        sigs, formulas = _signal_flags(r, df)
         rec = {
             "code": symbol, "plain": symbol[2:], "name": r["name"],
             "holding": symbol[2:] in HOLDINGS,
             "date": r["date"], "close": r["close"], "chg": r["change_pct"],
+            "data_date": guard["data_date"] or r["date"], "fresh": guard["fresh"],
             "open": _r2(last["open"]), "high": _r2(last["high"]),
             "low": _r2(last["low"]), "vol": int(last["volume"]),
             "chg5": _pct(df["close"], 5), "chg20": _pct(df["close"], 20),
@@ -159,6 +397,8 @@ def _process_one(symbol: str):
             ],
             "inds": [{"n": i["name"], "f": i["family"], "d": i["dir"], "txt": i["text"]}
                      for i in r["indicators"]["list"]],
+            "struct": _build_struct(r, df),
+            "pg": sorted(groups), "sg": sigs, "fm": formulas, "tc": tac_names,
             "k": _build_chart(data_mod, symbol),
         }
         if rec["k"] is None:
@@ -271,6 +511,7 @@ def _fetch_news(plain_codes: list[str]):
 
 
 def _build_index(data_mod, symbol: str, name: str) -> dict | None:
+    _freshness_guard(symbol, data_mod)  # 指数同样过新鲜度守卫（合成 bar 回写缓存）
     df = data_mod.get_bars(symbol, count=60)
     if len(df) < 2:
         return None
@@ -347,7 +588,9 @@ def main() -> None:
                 "p": rec["close"], "chg": rec["chg"], "vol": rec["vol"],
                 "chg5": rec["chg5"], "chg20": rec["chg20"],
                 "sc": rec["score"]["c"], "lean": rec["score"]["lean"],
-                "hold": rec["holding"],
+                "hold": rec["holding"], "d": rec["date"], "fr": rec["fresh"],
+                "pg": rec["pg"], "sg": rec["sg"], "fm": rec["fm"],
+                "tc": rec["tc"],
             })
             if done % 200 == 0:
                 el = time.time() - t0
@@ -383,6 +626,97 @@ def main() -> None:
         with open(p, "w", encoding="utf-8") as f:
             json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
 
+    # —— 龙虎榜（共用 app.lhb 数据层）：整版 lhb.json（最新可得交易日全市场
+    #    榜单，15:35 构建时当日榜未发布 → 自动取最近交易日；晚间工作流再刷
+    #    当日榜）+ 个股近 5 个交易日记录回写。席位缓存两处共用。
+    lhb_meta: dict = {}
+    lhb_board_date = ""
+    try:
+        from app.lhb import fetch_lhb, fetch_market_board
+
+        seat_cache: dict = {}
+        universe = {e["c"] for e in search_idx}
+        board = fetch_market_board(universe, seat_cache=seat_cache)
+        board["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
+        with open(os.path.join(args.out, "lhb.json"), "w", encoding="utf-8") as f:
+            json.dump(board, f, ensure_ascii=False, separators=(",", ":"))
+        lhb_board_date = board.get("date", "")
+        print(f"[info] lhb.json 整版榜单：日期 {lhb_board_date}，"
+              f"{board.get('count', 0)} 只，source_ok={board.get('source_ok')}",
+              flush=True)
+        lhb_map = fetch_lhb(universe, seat_cache=seat_cache)
+        lhb_meta = lhb_map.pop("__meta__", {})
+        lhb_ok = bool(lhb_meta.get("source_ok"))
+        for e in search_idx:
+            p = os.path.join(data_dir, f"{e['c']}.json")
+            with open(p, encoding="utf-8") as f:
+                rec = json.load(f)
+            ent = lhb_map.get(e["c"])
+            if ent:
+                rec["lhb"] = {"records": ent["records"],
+                              "latest_date": ent["latest_date"],
+                              "source_ok": True}
+            else:
+                rec["lhb"] = {"records": [], "latest_date": None,
+                              "source_ok": lhb_ok,
+                              "note": "" if lhb_ok else
+                              (lhb_meta.get("note") or "龙虎榜数据源未取到（缺失）")}
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(rec, f, ensure_ascii=False, separators=(",", ":"))
+        print(f"[info] 个股龙虎榜回写完成：近 5 个交易日有记录 "
+              f"{lhb_meta.get('stocks', 0)} 只，source_ok={lhb_ok}", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 龙虎榜步骤异常（不中断）：{str(e)[:120]}", flush=True)
+
+    # —— 分类榜单（v3）：形态分组 / 指标信号 / 图形战法 / 公式选股，构建时
+    #    算好写 categories.json（前端不现算）。名单按综合分降序、截 300。
+    SIG_DEFS = [
+        ("td_buy", "神奇九转买入", "神奇九转（TD 序列）买入结构完成"),
+        ("macd_cross", "MACD 金叉", "DIF 今日上穿 DEA"),
+        ("boll_break", "布林带上轨突破", "收盘今日上穿布林上轨（20,2）"),
+        ("rsi_rebound", "RSI 超卖反弹", "RSI(14) 昨日 <30、今日拐头向上"),
+        ("kdj_cross", "KDJ 金叉", "K 今日上穿 D 且 K<50"),
+        ("vol_break60", "放量突破 MA60", "收盘上穿 MA60 且量比 ≥1.5"),
+    ]
+    FM_DEFS = [
+        ("break60", "放量突破60日线", "收盘上穿 MA60，量比 ≥1.8"),
+        ("pullback20", "缩量回踩20日线不破",
+         "近 3 日回踩 MA20（低点在均线 -1.5%~+2% 内）不破、今日成交量 ≤0.7×5 日均量、MA20 上行且收盘在 MA60 上方"),
+        ("macd_zero_cross", "MACD零轴上金叉", "DIF、DEA 均 >0 且 DIF 今日上穿 DEA"),
+        ("sanxian", "三线开花",
+         "MA120 与 MA250 粘合（差 <3%），MA20 位于两者上方且上行，收盘站上 MA20"),
+        ("nianhe", "均线粘合放量突破",
+         "昨日 MA5/10/20/60 最大价差 <4%，今日收盘站上四线且量比 ≥1.5"),
+    ]
+    from app.patterns import PATTERN_GROUPS
+
+    categories: list[dict] = []
+
+    def _board(key: str, title: str, note: str, codes: list[str]) -> None:
+        categories.append({"key": key, "title": title, "note": note,
+                           "count": len(codes), "codes": codes[:300]})
+
+    by_score = sorted(search_idx, key=lambda x: -x["sc"])
+    for g in PATTERN_GROUPS:
+        _board(f"pat:{g}", f"形态 · {g}", "",
+               [e["c"] for e in by_score if g in e.get("pg", [])])
+    for key, title, note in SIG_DEFS:
+        _board(f"sig:{key}", f"信号 · {title}", note,
+               [e["c"] for e in by_score if key in e.get("sg", [])])
+    for tname in sorted({t for e in search_idx for t in e.get("tc", [])}):
+        _board(f"tac:{tname}", f"战法 · {tname}", "日线近似识别",
+               [e["c"] for e in by_score if tname in e.get("tc", [])])
+    for key, title, note in FM_DEFS:
+        _board(f"fm:{key}", f"公式 · {title}", note,
+               [e["c"] for e in by_score if key in e.get("fm", [])])
+    with open(os.path.join(args.out, "categories.json"), "w",
+              encoding="utf-8") as f:
+        json.dump({"generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                   "boards": categories},
+                  f, ensure_ascii=False, separators=(",", ":"))
+    print(f"[info] categories.json：{len(categories)} 个榜单，"
+          f"非空 {[b['title'] for b in categories if b['count']][:8]}…", flush=True)
+
     top100 = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:100]]
 
     # —— 缠论精算（chan.py 多级别联立）：只对评分榜 Top 100 后处理，写入各自
@@ -412,8 +746,13 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[warn] 缠论精算步骤异常（不中断）：{str(e)[:120]}", flush=True)
 
-    # data/<code>.json 以 symbol 为键供前端取用：索引里同时给 plain 与 symbol
-    trade_date = ""
+    # trade_date = 数据实际日期：取全部成功个股 data_date 的众数（数据日期
+    # 分布多数即真值；绝不拿构建日期冒充——2026-12-02 事故教训）
+    from collections import Counter
+
+    date_counts = Counter(e.get("d") for e in search_idx if e.get("d"))
+    trade_date = date_counts.most_common(1)[0][0] if date_counts else ""
+    fresh_counts = Counter(e.get("fr") for e in search_idx)
     elapsed = time.time() - t0
     index = {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -428,13 +767,15 @@ def main() -> None:
                   "announcements_stocks": len(ann_map),
                   "news_top_n": NEWS_TOP_N, "news_stocks": len(news_map),
                   "news_elapsed_s": news_secs,
-                  "chan_precision_stocks": chan_ok},
+                  "chan_precision_stocks": chan_ok,
+                  "fresh_ok": fresh_counts.get("ok", 0),
+                  "fresh_live": fresh_counts.get("live", 0),
+                  "fresh_stale": fresh_counts.get("stale", 0),
+                  "lhb_source_ok": bool(lhb_meta.get("source_ok")),
+                  "lhb_stocks": lhb_meta.get("stocks", 0),
+                  "lhb_board_date": lhb_board_date,
+                  "categories": len(categories)},
     }
-    # trade_date 取任一成功个股文件的日期
-    if search_idx:
-        sample = os.path.join(data_dir, f"{search_idx[0]['c']}.json")
-        with open(sample, encoding="utf-8") as f:
-            index["trade_date"] = json.load(f).get("date", "")
 
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
@@ -493,6 +834,7 @@ def main() -> None:
             "top_amount": sorted((r for r in rows if r["amount"]),
                                  key=lambda r: -r["amount"])[:50],
             "top_turnover": [],
+            "sentiment": None, "news": [], "sector_funds": [],
             "seal_top": [], "seal_book": {}, "order_alerts": [],
             "order_book_note": "派生口径快照无五档盘口数据，封单榜以盘中快照为准",
         }

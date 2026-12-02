@@ -36,7 +36,21 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # chan.py 精算环境（Top 100 缠论精算段）：clone 官方仓库到固定目录、
+      # 建独立 venv、装与本地 chanpy venv 对齐的 akshare 版本，让
+      # app.chan_precision.chan_env_available() 在 Actions 里也能通过。
+      # 本机干净目录演练（2026-12-02）：clone ~10s + venv/pip ~30s，
+      # chan_runner 对 600519 输出与本地冒烟逐项一致；Actions 上另加
+      # Top 100 精算约 5–8 分钟（4 进程并行），总新增约 8–12 分钟。
+      - name: Install chan.py engine (缠论精算)
+        run: |
+          git clone --depth 1 https://github.com/Vespa314/chan.py.git "${{ runner.temp }}/chanpy"
+          python -m venv "${{ runner.temp }}/chanpy/.venv"
+          "${{ runner.temp }}/chanpy/.venv/bin/pip" install --quiet akshare==1.20.73 matplotlib
+
       - name: Build site (duowei-quant engine → site/data.json + index.html)
+        env:
+          CHANPY_HOME: ${{ runner.temp }}/chanpy
         run: python tools/build_site.py
 
       - name: Upload Pages artifact
