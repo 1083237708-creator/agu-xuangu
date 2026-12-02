@@ -111,6 +111,7 @@
     <div id="sres"><p class="muted">全市场主板非 ST 共 <span id="total_n"></span> 只，输入即搜，点任意一只看综合分析。</p></div>
   </section>
   <section class="view" id="v-detail"></section>
+  <section class="view" id="v-strat"><p class="muted" style="padding:16px 2px">加载策略库…</p></section>
 </main>
 <footer id="foot"></footer>
 <nav>
@@ -120,6 +121,7 @@
   <button data-v="lhb">龙虎榜</button>
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
+  <button data-v="strat">策略库</button>
 </nav>
 <script>
 "use strict";
@@ -282,6 +284,68 @@ function lhbHomePanel(){
       <div class="chg" style="color:var(--sub);font-weight:400">净买额</div></div></div>`;
     }).join("");
 }
+/* ---------- 首页指数诊断卡（indices.json，超越轮） ---------- */
+let IDX = null;
+async function loadIndices(){
+  try {
+    const r = await fetch("indices.json", {cache: "no-store"});
+    if (r.ok) { IDX = await r.json(); if (D) renderHome(); }
+  } catch (e) { /* indices.json 缺失时区块不显示 */ }
+}
+function indicesPanel(){
+  if (!IDX || !(IDX.indices || []).length) return "";
+  const cards = IDX.indices.map(x => `<div class="box" style="flex:1 1 44%;min-width:158px;margin-bottom:0">
+    <div style="display:flex;justify-content:space-between;align-items:baseline"><b>${escT(x.name)}</b><span class="muted">${escT(x.date || "")}</span></div>
+    <div style="font-size:20px;font-weight:800" class="${cls(x.chg)}">${fmt(x.close)} <span style="font-size:13px">${sgn(x.chg)}</span></div>
+    <div class="muted" style="line-height:1.7">5日 <span class="${cls(x.chg5)}">${sgn(x.chg5)}</span> · 20日 <span class="${cls(x.chg20)}">${sgn(x.chg20)}</span> · 60日 <span class="${cls(x.chg60)}">${sgn(x.chg60)}</span><br>
+    量比 ${fmt(x.vol_ratio)} · ${escT(x.arrange)}${x.above_ma60 ? " · MA60上方" : " · MA60下方"}<br>
+    量价：${escT(x.vp_state)} · 量分 ${fmt(x.vol_score, 1)}${x.ind_bull != null ? ` · 指标 多${x.ind_bull}/空${x.ind_bear}` : ""}</div>
+    <div style="margin:4px 0">${(x.tags || []).map(t => `<span class="pill">${escT(t.name)}${t.dir > 0 ? " ▲多" : (t.dir < 0 ? " ▼空" : " ●")}</span>`).join("")}</div>
+    <div class="t">建议（规则生成）：<b>${escT(x.advice || "")}</b></div></div>`).join("");
+  return `<h2 class="sec">指数诊断</h2><div style="display:flex;flex-wrap:wrap;gap:8px">${cards}</div>
+  <p class="muted" style="margin:6px 2px 0;line-height:1.6">${escT(IDX.note || "")}${(IDX.missing || []).length ? ` 缺失未列：${IDX.missing.map(m => escT(m.name)).join("、")}。` : ""}</p>`;
+}
+/* ---------- 首页板块买卖点信号（sector_signals.json，超越轮） ---------- */
+let SECSIG = null;
+async function loadSecSig(){
+  try {
+    const r = await fetch("sector_signals.json", {cache: "no-store"});
+    if (r.ok) { SECSIG = await r.json(); if (D) renderHome(); }
+  } catch (e) { /* sector_signals.json 缺失时区块不显示 */ }
+}
+const SIGCOL = {"买入": "#ef5350", "持有": "#f0b90b", "卖出": "#4f8ff7", "止损": "#26a69a", "空仓等待": "#8b96a5", "缺失": "#8b96a5"};
+function sigRow(x){
+  if (!x.series_ok) return `<div class="th-item"><span class="pill" style="border-color:#8b96a5;color:#8b96a5">缺失</span> <b>${escT(x.industry)}</b> <span class="muted">${escT(x.note || "")}</span></div>`;
+  const ps = x.pair_stats || {};
+  return `<div class="th-item"><span class="pill" style="border-color:${SIGCOL[x.status] || "#8b96a5"};color:${SIGCOL[x.status] || "#8b96a5"};font-weight:700">${escT(x.status)}</span>
+   <b>${escT(x.industry)}</b> <span class="muted">${escT(x.pair)}${x.low_sample ? "（低样本）" : ""}${x.trigger_date ? ` · 触发 ${x.trigger_date}` : ""}${x.status === "持有" || x.status === "买入" ? ` · 已持有 ${x.days_held} 天${x.open_ret != null ? ` · 浮动 ${sgn(x.open_ret)}` : ""}` : ""}${x.status === "空仓等待" && x.last_exit ? ` · 上次离场 ${x.last_exit}` : ""}</span>
+   <div class="t muted">该对历史：${ps.trades ?? 0} 笔 · 胜率 ${ps.win_rate == null ? "—" : fmt(ps.win_rate, 1) + "%"} · 平均 ${ps.avg_ret == null ? "—" : sgn(ps.avg_ret)} · 推荐均线 ${escT(x.rec_ma || "—")} · 指数 ${fmt(x.close)}（${escT(x.date || "")}）</div></div>`;
+}
+function secSigPanel(){
+  if (!SECSIG || !(SECSIG.industries || []).length) return "";
+  const sy = SECSIG.system || {};
+  const cnt = SECSIG.counts || {};
+  const active = SECSIG.industries.filter(x => x.status !== "空仓等待");
+  const idle = SECSIG.industries.filter(x => x.status === "空仓等待");
+  return `<h2 class="sec">板块买卖点信号（双指标状态机）</h2>
+  <div class="box" ${sy.warn ? 'style="border-color:#ef5350"' : ""}><h3>系统回测有效性：<span style="color:${sy.warn ? "#ef5350" : "#f0b90b"}">${escT(sy.verdict || "缺失")}</span></h3>
+    <div class="grid">
+      <div class="cell"><div class="k">历史交易</div><div class="v">${sy.trades ?? "—"} 笔</div></div>
+      <div class="cell"><div class="k">胜率</div><div class="v">${sy.win_rate == null ? "—" : fmt(sy.win_rate, 1) + "%"}</div></div>
+      <div class="cell"><div class="k">平均收益/笔</div><div class="v">${sy.avg_ret == null ? "—" : sgn(sy.avg_ret)}</div></div>
+      <div class="cell"><div class="k">平均持有</div><div class="v">${sy.avg_hold_days ?? "—"} 天</div></div>
+      <div class="cell"><div class="k">最大回撤</div><div class="v">${sy.max_drawdown_pct == null ? "—" : fmt(sy.max_drawdown_pct, 1) + "%"}</div></div>
+      <div class="cell"><div class="k">夏普（近似）</div><div class="v">${sy.sharpe ?? "—"}</div></div>
+      <div class="cell"><div class="k">盈亏比</div><div class="v">${sy.pl_ratio ?? "—"}</div></div>
+      <div class="cell"><div class="k">盈利因子</div><div class="v">${sy.profit_factor ?? "—"}</div></div>
+    </div>
+    <div class="muted" style="margin-top:6px;line-height:1.6">${escT(sy.note || "")}</div></div>
+  <div class="box"><h3>行业信号状态（共 ${SECSIG.total || 0} 个行业）</h3>
+    <div class="muted" style="margin-bottom:4px">${Object.entries(cnt).map(([k, v]) => `${k} ${v}`).join(" · ")} · 与「行业指数概览」分工：概览看评分强弱，本表看信号状态；行业指数日期为源数据最新日。</div>
+    ${active.map(sigRow).join("") || '<div class="muted">当前无买入/持有/卖出/止损状态的行业</div>'}
+    ${idle.length ? `<details class="chgbox" style="margin-top:6px"><summary>空仓等待的 ${idle.length} 个行业</summary><div style="margin-top:6px">${idle.map(sigRow).join("")}</div></details>` : ""}
+    <div class="muted" style="margin-top:6px;line-height:1.6">${escT(SECSIG.note || "")}</div></div>`;
+}
 function changesPanel(){
   const ch = D && D.changes;
   if (!ch) return "";
@@ -298,7 +362,7 @@ function changesPanel(){
   </details></div>`;
 }
 function renderHome(){
-  $("#v-home").innerHTML = marketPanel() + changesPanel() + catsPanel() + boardsPanel() + lhbHomePanel() +
+  $("#v-home").innerHTML = indicesPanel() + marketPanel() + secSigPanel() + changesPanel() + catsPanel() + boardsPanel() + lhbHomePanel() +
     `<h2 class="sec">全市场综合评分榜 Top 50</h2>` +
     D.top100.slice(0, 50).map((s, i) => entryCard(bySym[s], i + 1)).join("");
 }
@@ -1098,7 +1162,8 @@ function renderDetail(){
     <div class="kinfo" id="kinfo"></div>
     <canvas class="chart" id="kcv"></canvas>
     <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收</div>
-    <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div></div>
+    <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div>
+    <div id="gannbox"></div></div>
     ${chipsBoxHtml(s)}
     ${tfBoxHtml()}
     <div class="box"><h3>关键价位</h3>
@@ -1128,6 +1193,266 @@ function renderDetail(){
   renderSubControls();
   drawChips(s.chips);
   loadTf(s.plain);
+  initGann(s.k);
+}
+
+/* ---------- 交互式江恩工具（超越轮）：江恩箱 / 角度线扇 / 九方图 ----------
+   全部用详情页已有的 130 日 OHLC 在浏览器内计算绘制，不新增后端数据。
+   起点：自动候选 = 摆动高/低点（2 日摆动，取最近高点/低点各 2 个）；
+   也可手动点选任意一根 K 线（取离触点更近的高/低点）。单位价格：
+   自动 = 锚点与前一摆动点的价差/天数（与引擎江恩同法），可 ×0.5/×1/×2。
+   九方图与引擎 theories 口径一致：(√(P·s) ± θ/180)²/s，s 按价位取
+   100/10/1，θ ∈ {45,90,180,270,360}。工具图自带十字线，与主图同手势。 */
+let GT = null;
+function gannCandidates(k){
+  const n = k.c.length, pts = [];
+  for (let i = 2; i < n - 2; i++){
+    if (k.h[i] >= Math.max(k.h[i - 2], k.h[i - 1], k.h[i + 1], k.h[i + 2])) pts.push({i, t: "H", p: k.h[i]});
+    if (k.l[i] <= Math.min(k.l[i - 2], k.l[i - 1], k.l[i + 1], k.l[i + 2])) pts.push({i, t: "L", p: k.l[i]});
+  }
+  const hs = pts.filter(p => p.t === "H").slice(-2), ls = pts.filter(p => p.t === "L").slice(-2);
+  return [...hs, ...ls].sort((a, b) => a.i - b.i);
+}
+function gannUnitFor(k, anchor, cands){
+  const prev = (cands || gannCandidates(k)).filter(p => p.i < anchor.i).pop();
+  if (prev) return Math.abs(anchor.p - prev.p) / Math.max(1, anchor.i - prev.i);
+  return (Math.max(...k.h) - Math.min(...k.l)) / k.c.length;
+}
+function initGann(k){
+  const box = $("#gannbox");
+  GT = null;
+  if (!box) return;
+  if (!k || k.c.length < 30) { box.innerHTML = ""; return; }
+  const cands = gannCandidates(k);
+  const anchor = cands.length ? cands[cands.length - 1]
+    : {i: k.c.length - 2, t: "L", p: k.l[k.c.length - 2]};
+  const unit = gannUnitFor(k, anchor, cands);
+  GT = {k, on: false, tool: "box", anchor, unit, unitBase: unit, pick: false, sel: k.c.length - 1};
+  renderGannCtl();
+}
+function gtToggle(on){ if (GT) { GT.on = on; GT.pick = false; renderGannCtl(); } }
+function gtSetTool(t){ if (GT) { GT.tool = t; renderGannCtl(); } }
+function gtSetAnchor(j){
+  if (!GT) return;
+  const cands = gannCandidates(GT.k);
+  if (!cands[j]) return;
+  GT.anchor = cands[j];
+  GT.unitBase = gannUnitFor(GT.k, GT.anchor, cands);
+  GT.unit = GT.unitBase;
+  renderGannCtl();
+}
+function gtSetUnit(f){ if (GT) { GT.unit = GT.unitBase * f; renderGannCtl(); } }
+function gtPick(){ if (GT) { GT.pick = !GT.pick; renderGannCtl(); } }
+function renderGannCtl(){
+  const box = $("#gannbox");
+  if (!box || !GT) return;
+  const k = GT.k;
+  if (!GT.on) {
+    box.innerHTML = `<div style="margin-top:10px"><span class="pill" style="cursor:pointer;border-color:var(--gold);color:var(--gold)" onclick="gtToggle(true)">江恩工具（交互）：江恩箱 / 角度线扇 / 九方图关键位</span></div>`;
+    return;
+  }
+  const cands = gannCandidates(k), a = GT.anchor;
+  box.innerHTML = `<div style="margin-top:10px;border-top:1px dashed #20262f;padding-top:8px">
+    <div style="display:flex;justify-content:space-between;align-items:center"><b>江恩工具</b><span class="pill" style="cursor:pointer" onclick="gtToggle(false)">关闭</span></div>
+    <div class="muted" style="margin:6px 0 2px">工具</div>
+    <div>${[["box", "江恩箱"], ["fan", "角度线扇"], ["sq9", "九方图关键位"]].map(([t, lb]) => `<span class="pill" style="cursor:pointer;${GT.tool === t ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="gtSetTool('${t}')">${lb}</span>`).join("")}</div>
+    <div class="muted" style="margin:8px 0 2px">起点（自动候选）</div>
+    <div>${cands.map((p, j) => `<span class="pill" style="cursor:pointer;${a.i === p.i && a.t === p.t ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="gtSetAnchor(${j})">${p.t === "H" ? "高" : "低"} ${k.d[p.i]} @${fmt(p.p)}</span>`).join("")}<span class="pill" style="cursor:pointer;${GT.pick ? "border-color:#ef5350;color:#ef5350;font-weight:700" : ""}" onclick="gtPick()">${GT.pick ? "点选模式：在下方图上点一根 K 线" : "手动点选起点"}</span></div>
+    <div class="muted" style="margin:8px 0 2px">单位价格 u = ${fmt(GT.unit, 3)} / 日（自动值 ${fmt(GT.unitBase, 3)}）</div>
+    <div>${[0.5, 1, 2].map(f => `<span class="pill" style="cursor:pointer;${Math.abs(GT.unit - GT.unitBase * f) < 1e-9 ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="gtSetUnit(${f})">×${f}</span>`).join("")}</div>
+    <div class="kinfo" id="ganninfo" style="margin-top:8px"></div>
+    <canvas class="chart" id="ganncv"></canvas>
+    <div class="muted" style="margin-top:4px;line-height:1.6">交互工具，起点与单位由用户设定，结果随设定变化。当前起点：${a.t === "H" ? "摆动高点" : "摆动低点"} ${k.d[a.i]} @${fmt(a.p)}。手指按住滑动可十字线读数（与主图同手势）。</div></div>`;
+  const cv = $("#ganncv");
+  if (cv) { setupGannCanvas(cv); drawGann(cv, GT.sel); }
+}
+function gannOverlays(k){
+  /* 返回 {lines:[{p0,p1,i0,i1,col,dash,label}], hlines:[{p,col,dash,label}], extra:[lo,hi]} */
+  const a = GT.anchor, n = k.c.length, out = {lines: [], hlines: [], extra: []};
+  if (GT.tool === "box") {
+    let hi = -1e18, lo = 1e18;
+    for (let i = a.i; i < n; i++){ hi = Math.max(hi, k.h[i]); lo = Math.min(lo, k.l[i]); }
+    for (let j = 0; j <= 8; j++){
+      const p = lo + (hi - lo) * j / 8;
+      out.hlines.push({p, col: j === 0 || j === 8 ? "#4f8ff7" : "rgba(79,143,247,.45)",
+                       dash: [], label: (j % 2 === 0) ? `${j}/8 ${fmt(p)}` : ""});
+    }
+    for (let j = 1; j <= 2; j++){
+      const p = lo + (hi - lo) * j / 3;
+      out.hlines.push({p, col: "rgba(240,185,11,.55)", dash: [5, 4], label: `${j}/3 ${fmt(p)}`});
+    }
+    for (let j = 1; j < 8; j++){
+      const ii = a.i + (n - 1 - a.i) * j / 8;
+      out.lines.push({vline: ii, col: "rgba(139,150,165,.25)", dash: [2, 3]});
+    }
+    out.lines.push({i0: a.i, p0: a.t === "L" ? lo : hi, i1: n - 1, p1: a.t === "L" ? hi : lo,
+                    col: "#f0b90b", dash: [], label: "1×1"});
+    out.extra = [lo, hi];
+  } else if (GT.tool === "fan") {
+    const sgn = a.t === "L" ? 1 : -1;
+    [[8, "8×1"], [4, "4×1"], [3, "3×1"], [2, "2×1"], [1, "1×1"], [0.5, "1×2"],
+     [1 / 3, "1×3"], [0.25, "1×4"], [0.125, "1×8"]].forEach(([r, lb]) => {
+      const p1 = a.p + sgn * GT.unit * r * (n - 1 - a.i);
+      out.lines.push({i0: a.i, p0: a.p, i1: n - 1, p1, col: lb === "1×1" ? "#f0b90b" : "rgba(79,143,247,.6)",
+                      dash: lb === "1×1" ? [] : [4, 3], label: lb});
+      out.extra.push(p1);
+    });
+    out.extra.push(a.p);
+  } else if (GT.tool === "sq9") {
+    const s = a.p < 50 ? 100 : (a.p < 500 ? 10 : 1), root = Math.sqrt(a.p * s);
+    [45, 90, 180, 270, 360].forEach(th => {
+      const up = (root + th / 180) ** 2 / s, dn = root > th / 180 ? (root - th / 180) ** 2 / s : null;
+      out.hlines.push({p: up, col: "rgba(239,83,80,.65)", dash: [4, 3], label: `+${th}° ${fmt(up)}`});
+      if (dn) out.hlines.push({p: dn, col: "rgba(38,166,154,.65)", dash: [4, 3], label: `-${th}° ${fmt(dn)}`});
+      out.extra.push(up); if (dn) out.extra.push(dn);
+    });
+  }
+  return out;
+}
+function drawGann(cv, sel){
+  if (!GT) return;
+  const k = GT.k;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 240;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const n = k.c.length, padR = KPR, padT = 8, volH = 34, priceH = H - volH - 18;
+  const ov = gannOverlays(k);
+  let mx = -1e18, mn = 1e18, vmx = 0;
+  for (let i = 0; i < n; i++){ mx = Math.max(mx, k.h[i]); mn = Math.min(mn, k.l[i]); vmx = Math.max(vmx, k.v[i]); }
+  if (GT.tool === "sq9") (ov.extra || []).forEach(p => { if (p > mn && p < mx * 1.6) { mx = Math.max(mx, p); } if (p < mx && p > mn * 0.6) { mn = Math.min(mn, p); } });
+  const rg = (mx - mn) || 1; mn -= rg * .05; mx += rg * .05;
+  const X = i => i / (n - 1) * (W - padR - 4) + 2;
+  const Y = v => padT + (mx - v) / (mx - mn) * priceH;
+  GT._geom = {X, Y, mn, mx, W, padR, priceH, padT};
+  g.strokeStyle = "#232a36"; g.fillStyle = "#8b96a5"; g.font = "10px sans-serif";
+  for (let f = 0; f <= 1; f += .25){
+    const v = mn + (mx - mn) * f, y = Y(v);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W - padR, y); g.stroke();
+    g.fillText(v.toFixed(2), W - padR + 4, y + 3);
+  }
+  const bw = Math.max(1, (W - padR) / n * .62);
+  for (let i = 0; i < n; i++){
+    const up = k.c[i] >= k.o[i], col = up ? "#ef5350" : "#26a69a";
+    g.strokeStyle = col; g.fillStyle = col;
+    g.beginPath(); g.moveTo(X(i), Y(k.h[i])); g.lineTo(X(i), Y(k.l[i])); g.stroke();
+    const y1 = Y(Math.max(k.o[i], k.c[i])), y2 = Y(Math.min(k.o[i], k.c[i]));
+    g.fillRect(X(i) - bw / 2, y1, bw, Math.max(1, y2 - y1));
+    const vh = k.v[i] / vmx * volH;
+    g.fillRect(X(i) - bw / 2, H - 14 - vh, bw, vh);
+  }
+  /* 覆盖层（裁剪在价格区内） */
+  g.save();
+  g.beginPath(); g.rect(0, padT - 2, W - padR, priceH + 4); g.clip();
+  (ov.hlines || []).forEach(h => {
+    if (h.p < mn || h.p > mx) return;
+    const y = Y(h.p);
+    g.strokeStyle = h.col; g.lineWidth = 1; g.setLineDash(h.dash || []);
+    g.beginPath(); g.moveTo(0, y); g.lineTo(W - padR, y); g.stroke(); g.setLineDash([]);
+    if (h.label) { g.fillStyle = h.col; g.fillText(h.label, 3, Math.max(padT + 8, y - 3)); }
+  });
+  (ov.lines || []).forEach(L => {
+    g.strokeStyle = L.col; g.lineWidth = 1; g.setLineDash(L.dash || []);
+    g.beginPath();
+    if (L.vline != null) { g.moveTo(X(L.vline), padT); g.lineTo(X(L.vline), padT + priceH); }
+    else { g.moveTo(X(L.i0), Y(L.p0)); g.lineTo(X(L.i1), Y(L.p1)); }
+    g.stroke(); g.setLineDash([]);
+    if (L.label && L.vline == null) { g.fillStyle = L.col; g.fillText(L.label, Math.min(X(L.i1) - 22, W - padR - 24), Math.max(padT + 9, Math.min(padT + priceH - 2, Y(L.p1) - 3))); }
+  });
+  /* 起点标记 */
+  const a = GT.anchor;
+  g.fillStyle = "#f0b90b";
+  g.beginPath(); g.arc(X(a.i), Y(a.p), 3.4, 0, 7); g.fill();
+  g.restore();
+  g.fillStyle = "#8b96a5";
+  g.fillText(k.d[0], 2, H - 2); g.fillText(k.d[n - 1], W - padR - 30, H - 2);
+  if (sel != null && sel >= 0 && sel < n){
+    const x = X(sel), yc = Y(k.c[sel]);
+    g.strokeStyle = "rgba(230,234,240,.28)"; g.lineWidth = 1; g.setLineDash([]);
+    g.beginPath(); g.moveTo(x, padT - 2); g.lineTo(x, H - 14); g.stroke();
+    g.strokeStyle = "rgba(240,185,11,.75)"; g.setLineDash([4, 3]);
+    g.beginPath(); g.moveTo(0, yc); g.lineTo(W - padR, yc); g.stroke();
+    g.setLineDash([]);
+    g.strokeStyle = "#f0b90b"; g.lineWidth = 1.2;
+    g.strokeRect(x - bw / 2 - 1.5, Y(k.h[sel]) - 1, bw + 3, Y(k.l[sel]) - Y(k.h[sel]) + 2);
+    g.fillStyle = "#f0b90b";
+    g.beginPath(); g.arc(x, yc, 2.2, 0, 7); g.fill();
+    g.fillRect(W - padR + 1, yc - 7, padR - 2, 14);
+    g.fillStyle = "#0b0e13"; g.font = "bold 10px sans-serif";
+    g.fillText(k.c[sel].toFixed(2), W - padR + 4, yc + 3);
+  }
+  const info = $("#ganninfo");
+  if (info) info.innerHTML = GT.pick
+    ? '<span style="color:#ef5350">点选模式：点下方图上任意一根 K 线设为起点（取离触点更近的高/低点）</span>'
+    : kInfoHtml(k, sel != null && sel >= 0 ? sel : n - 1);
+}
+function setupGannCanvas(cv){
+  const k = GT.k;
+  let scrub = false;
+  const pos = e => {
+    const rect = cv.getBoundingClientRect();
+    const i = Math.max(0, Math.min(k.c.length - 1,
+      Math.round((e.clientX - rect.left - 2) / Math.max(1, (rect.width - KPR - 4)) * (k.c.length - 1))));
+    return {i, y: e.clientY - rect.top};
+  };
+  cv.addEventListener("pointerdown", e => {
+    if (!GT) return;
+    const {i, y} = pos(e);
+    if (GT.pick) {
+      const gm = GT._geom;
+      const price = gm ? gm.mn + (gm.padT + gm.priceH - y) / gm.priceH * (gm.mx - gm.mn) : k.c[i];
+      const t = Math.abs(price - k.h[i]) <= Math.abs(price - k.l[i]) ? "H" : "L";
+      GT.anchor = {i, t, p: t === "H" ? k.h[i] : k.l[i]};
+      GT.unitBase = (Math.max(...k.h.slice(Math.max(0, i - 60), i + 1)) - Math.min(...k.l.slice(Math.max(0, i - 60), i + 1))) / 60 || GT.unitBase;
+      GT.unit = GT.unitBase;
+      GT.pick = false;
+      renderGannCtl();
+      return;
+    }
+    scrub = true;
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    GT.sel = i; drawGann(cv, i);
+    if (e.cancelable) e.preventDefault();
+  });
+  cv.addEventListener("pointermove", e => {
+    if (!GT || GT.pick) return;
+    if (scrub || e.pointerType === "mouse") { const {i} = pos(e); GT.sel = i; drawGann(cv, i); }
+  });
+  const end = () => { scrub = false; };
+  cv.addEventListener("pointerup", end);
+  cv.addEventListener("pointercancel", end);
+}
+
+/* ---------- 策略库页（strategies.json，超越轮） ---------- */
+let STRAT = null, stratLoaded = false;
+async function loadStrat(){
+  if (stratLoaded) return;
+  stratLoaded = true;
+  try {
+    const r = await fetch("strategies.json", {cache: "no-store"});
+    if (!r.ok) throw new Error("http " + r.status);
+    STRAT = await r.json();
+    renderStrat();
+  } catch (e) {
+    $("#v-strat").innerHTML = '<p class="muted" style="padding:16px 2px">策略库数据缺失（旧构建无 strategies.json）。</p>';
+  }
+}
+function renderStrat(){
+  if (!STRAT) return;
+  const cc = STRAT.composite_card || {};
+  const fams = {};
+  (STRAT.strategies || []).forEach(s => { (fams[s.family] = fams[s.family] || []).push(s); });
+  const card = s => `<div class="box">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><b>${escT(s.name)}</b><span class="pill">${escT(s.family)}类</span></div>
+    <div class="t" style="line-height:1.6;margin:4px 0">${escT(s.plain)}</div>
+    <div class="kv"><span class="k">今日命中</span><span class="val" style="font-weight:700">${s.hits} 只</span></div>
+    <div class="kv"><span class="k">历史胜率（样本股中位）</span><span class="val">${s.win5_med == null ? "胜率统计中（样本不足）" : `5日 ${fmt(s.win5_med, 1)}% · 20日 ${fmt(s.win20_med, 1)}%（样本 ${s.sample_stocks} 只）`}</span></div>
+    ${s.hits ? `<details class="chgbox" style="margin-top:6px"><summary>命中名单（前 20 只，按综合分）</summary><div style="margin-top:6px">${(s.codes || []).slice(0, 20).map(cd => byPlain[cd]).filter(Boolean).map(e => entryCard(e)).join("") || '<div class="muted">名单数据未就绪</div>'}</div></details>` : '<div class="muted" style="margin-top:4px">今日无命中（0 只）</div>'}
+  </div>`;
+  $("#v-strat").innerHTML = `<h2 class="sec">策略库 · 二十二式战法</h2>
+    <div class="box"><h3>${escT(cc.title || "多维共振综合评分")}</h3>
+    <div style="line-height:1.7">${escT(cc.plain || "")}</div></div>
+    ${Object.entries(fams).map(([f, arr]) => `<h2 class="sec">${escT(f)}类 · ${arr.length} 式</h2>` + arr.map(card).join("")).join("")}
+    <p class="muted" style="margin:4px 2px;line-height:1.6">${escT(STRAT.note || "")}</p>`;
 }
 
 function switchView(v){
@@ -1138,6 +1463,7 @@ function switchView(v){
   if (v === "intra") loadIntra(false);
   if (v === "etf") loadEtf(false);
   if (v === "lhb") loadLhb(false);
+  if (v === "strat") loadStrat();
   if (v === "detail" && !curData) $("#v-detail").innerHTML = '<p class="muted">先在搜索页选一只股票。</p>';
   if (v === "search") setTimeout(() => $("#q").focus(), 50);
 }
@@ -1158,12 +1484,14 @@ fetch("index.json").then(r => r.json()).then(d => {
   });
   renderHome();
   loadMarket();
+  loadIndices();
+  loadSecSig();
   loadCats();
   loadBoards();
   loadLhbHome();
   switchView("home");
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页含分时五档（覆盖评分 Top 100 ∪ 成交额 Top 50）/ 筹码峰（日线近似口径）/ 副图自选（最多 4 框，与主图共享十字线）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页含分时五档（覆盖评分 Top 100 ∪ 成交额 Top 50）/ 筹码峰（日线近似口径）/ 副图自选（最多 4 框，与主图共享十字线）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 板块买卖点信号（双指标状态机 + 系统回测有效性面板，有效性不足会如实警示）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（二十二式白话卡 + 综合分构成公示）· 仅供研究，不构成投资建议`;
 }).catch(e => { document.body.innerHTML = '<p style="padding:20px">数据加载失败：' + e + '</p>'; });
 </script>
 </body>

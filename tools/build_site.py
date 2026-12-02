@@ -694,6 +694,35 @@ def main() -> None:
             cap_mod.warm_ths_individual()  # 约 90s，仅作新浪资金流失败时的降级缓存
         except Exception:  # noqa: BLE001
             pass
+        # —— 超越轮：指数诊断卡 + 板块买卖点信号（各自独立兜底，不中断） ——
+        try:
+            from app.index_diag import index_diagnostics
+
+            v2_market["index_diag"] = index_diagnostics()
+            print(f"[info] 指数诊断完成："
+                  f"{len(v2_market['index_diag'].get('indices', []))} 张卡，"
+                  f"缺失 {len(v2_market['index_diag'].get('missing', []))} 个",
+                  flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 指数诊断异常（不中断）：{str(e)[:100]}", flush=True)
+        try:
+            from app.sector_signals import sector_signals
+
+            if args.limit:
+                from app.sector import _summary as _sec_summary
+
+                _rows = _sec_summary() or []
+                _names = [r["industry"] for r in _rows[:10]]
+                v2_market["sector_signals"] = sector_signals(names=_names)
+                v2_market["sector_signals"]["note"] += "（子集构建仅覆盖前 10 个行业）"
+            else:
+                v2_market["sector_signals"] = sector_signals()
+            _ss = v2_market["sector_signals"]
+            print(f"[info] 板块信号完成：{_ss.get('total', 0)} 个行业，系统回测 "
+                  f"{_ss.get('system', {}).get('trades', 0)} 笔，判定 "
+                  f"{_ss.get('system', {}).get('verdict', '—')}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 板块信号异常（不中断）：{str(e)[:100]}", flush=True)
         print(f"[info] v2 预热完成：情绪 {v2_market['sentiment'].get('phase')}"
               f" {v2_market['sentiment'].get('score')} 分，板块决策 "
               f"{len(v2_market['sector_decisions'].get('sectors', []))} 个，"
@@ -705,6 +734,7 @@ def main() -> None:
     print(f"[info] 全集 {len(syms)} 只，进程数 {args.procs}，开始分析…", flush=True)
 
     search_idx: list[dict] = []
+    strat_stats: dict = {}  # 超越轮策略库：逐股 ss 回放聚合（胜率中位数原料）
     failed: list[str] = []
     done = 0
     with Pool(args.procs) as pool:
@@ -730,6 +760,15 @@ def main() -> None:
                 "tc": rec["tc"], "stg": rec["stg"]["stage"],
                 "st": rec["strats"],
             })
+            for _sr in rec.get("ss") or []:
+                _st = strat_stats.setdefault(
+                    _sr.get("name"), {"w5": [], "w20": [], "trig": 0})
+                _st["trig"] += int(_sr.get("triggers") or 0)
+                if (_sr.get("triggers") or 0) >= 5:
+                    if _sr.get("win5") is not None:
+                        _st["w5"].append(float(_sr["win5"]))
+                    if _sr.get("win20") is not None:
+                        _st["w20"].append(float(_sr["win20"]))
             if done % 200 == 0:
                 el = time.time() - t0
                 print(f"[info] {done}/{len(syms)}，成功 {len(search_idx)}，"
@@ -906,6 +945,76 @@ def main() -> None:
           f"{len(boards['boards']['pattern']['rows'])} / 技术 "
           f"{len(boards['boards']['tech']['rows'])} 行", flush=True)
 
+    # —— 策略库（超越轮）：二十二式白话卡原料写 strategies.json ——
+    # 家族与白话规则在此公示（与 strategies.py / strategy_backtest.py 的
+    # 回放口径同源）；今日命中从 search_idx 的 st 字段数；历史胜率 =
+    # 各股本标的回放（触发 ≥5 次的股票）5/20 日胜率的中位数，样本股
+    # 不足 10 只时不给数（前端显示「胜率统计中（样本不足）」），不编造。
+    STRAT_META = {
+        "趋势突破式": ("趋势", "收盘价创近 60 日新高、成交量放大到平时的 1.5 倍以上——突破平台往上冲的第一天。"),
+        "量价异动式": ("量价", "先悄悄缩量横盘很久，突然放出 2 倍以上的量大涨 3% 以上——资金开始动手。"),
+        "超跌反弹式": ("反转", "连跌到神奇九转买入结构完成（跌过头了）、当天不再创新低——超跌后容易反弹。"),
+        "趋势确认式": ("趋势", "股价站上 34 日均线、均线还在往上走，MACD 或短均线至少一个配合多头——趋势确认。"),
+        "涨停打板式": ("强势", "当天涨停（涨幅 9.5% 以上）、放量、且位置不在近 120 日的高位区——强势打板。"),
+        "横盘突破式": ("趋势", "横盘平台窄幅震荡（振幅 15% 内）后收盘突破平台上沿、放量 1.5 倍——蓄势突破。"),
+        "空中加油式": ("量价", "前面已涨过一段（15% 以上），回踩 10 天不破 20 日线、缩量，今天重新放量上涨——中继加油。"),
+        "圆弧底式": ("反转", "走势走出圆弧底形态——慢慢跌不动了、开始磨底回升。"),
+        "缺口战法式": ("强势", "向上跳空缺口不回补、缺口上方站稳——强势缺口跟随。"),
+        "均线粘合放量突破式": ("趋势", "5/10/20/60 日均线粘在一起（差 <4%）后，收盘一举站上四线并放量——粘合突破。"),
+        "MACD零轴上金叉式": ("技术", "MACD 的 DIF、DEA 都在零轴上方（强势区）时 DIF 上穿 DEA 金叉。"),
+        "缩量回踩20日线式": ("量价", "上升趋势里缩量回踩 20 日线不破（量缩到 5 日均量的 0.7 倍内）——回踩低吸点。"),
+        "三线开花式": ("趋势", "120 日与 250 日均线粘合，20 日线从上方张口上行——三线开花。"),
+        "放量突破60日线式": ("趋势", "收盘上穿 60 日线（牛熊线）且放量 1.8 倍以上。"),
+        "老鸭头式": ("形态", "均线走出老鸭头形状：冲高、回踩不破 60 日线、再重新金叉放量——二次起飞。"),
+        "单阳不破式": ("形态", "一根大阳线后，几根 K 线横盘不跌破这根阳线的低点——强势整理。"),
+        "多方炮式": ("形态", "两根阳线夹一根阴线（阳-阴-阳）——多方炮看涨组合。"),
+        "平台突破式": ("趋势", "平台箱体整理后放量突破箱体上沿。"),
+        "黄金坑式": ("反转", "急跌砸出一个坑后快速收回、量能萎缩到地量——黄金坑。"),
+        "海底捞月式": ("反转", "长期均线走平后，短均线下穿再上穿形成捞月形态——底部转强。"),
+        "仙人指路式": ("形态", "冲高留长上影线试盘，次日不跌反涨——主力试盘后的指路。"),
+        "金蜘蛛式": ("形态", "5/10/20 日均线在同一点附近先后金叉、向上发散——金蜘蛛。"),
+    }
+    import statistics as _stats
+
+    strat_lib = []
+    for _sname, _fn in _STRATS:
+        _fam, _plain = STRAT_META.get(_sname, ("其他", ""))
+        _hits = [e["c"] for e in by_score if _sname in e.get("st", [])]
+        _agg = strat_stats.get(_sname, {"w5": [], "w20": [], "trig": 0})
+        _sample = len(_agg["w5"])
+        strat_lib.append({
+            "name": _sname, "family": _fam, "plain": _plain,
+            "hits": len(_hits), "codes": _hits[:300],
+            "win5_med": round(_stats.median(_agg["w5"]), 1) if _sample >= 10 else None,
+            "win20_med": round(_stats.median(_agg["w20"]), 1) if _sample >= 10 else None,
+            "sample_stocks": _sample, "triggers_total": _agg["trig"],
+        })
+    strategies_doc = {
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "composite_card": {
+            "title": "多维共振综合评分（本站综合分构成）",
+            "plain": ("一只股票的综合分由四块加权：形态（K 线与均线形态）"
+                      "25%、技术（57 项指标状态）30%、理论（缠论/江恩/道氏/"
+                      "波浪四论方向）30%、资金（新浪超大单口径）15%；资金"
+                      "数据缺失时改为形态 30% / 技术 35% / 理论 35%。"
+                      "另有两条修正：命中战法 ≥2 式加 3 分；近 5 日跌幅 "
+                      "≥12% 触发风控、综合分封顶 52。15 个来源的方向投票"
+                      "构成共振（多/空/中性计数在个股页公示）。"),
+        },
+        "strategies": strat_lib,
+        "note": ("今日命中 = 当日收盘满足该式入场条件的股票数（全市场主板"
+                 "非 ST）；历史胜率 = 触发 ≥5 次的股票各自回放 5/20 日"
+                 "胜率的中位数，样本股 <10 只时显示「胜率统计中（样本"
+                 "不足）」。回放出场口径：收盘连续 2 日跌破 MA20 或持有"
+                 "满 20 个交易日（统一口径，见个股页策略信号）。"),
+    }
+    with open(os.path.join(args.out, "strategies.json"), "w",
+              encoding="utf-8") as f:
+        json.dump(strategies_doc, f, ensure_ascii=False, separators=(",", ":"))
+    print(f"[info] strategies.json：{len(strat_lib)} 式，"
+          f"有胜率样本 {sum(1 for s in strat_lib if s['win5_med'] is not None)} 式，"
+          f"今日命中合计 {sum(s['hits'] for s in strat_lib)}", flush=True)
+
     top100 = [e["s"] for e in sorted(search_idx, key=lambda x: -x["sc"])[:100]]
 
     # —— 缠论精算（chan.py 多级别联立）：只对评分榜 Top 100 后处理，写入各自
@@ -1005,6 +1114,19 @@ def main() -> None:
         with open(os.path.join(args.out, "market.json"), "w", encoding="utf-8") as f:
             json.dump(market, f, ensure_ascii=False, separators=(",", ":"))
         print("[info] market.json 已生成（情绪/外围/板块资金/板块决策）", flush=True)
+        # —— 超越轮独立文件：指数诊断卡 + 板块买卖点信号 ——
+        if v2_market.get("index_diag"):
+            with open(os.path.join(args.out, "indices.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump(v2_market["index_diag"], f,
+                          ensure_ascii=False, separators=(",", ":"))
+            print("[info] indices.json 已生成（指数诊断卡）", flush=True)
+        if v2_market.get("sector_signals"):
+            with open(os.path.join(args.out, "sector_signals.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump(v2_market["sector_signals"], f,
+                          ensure_ascii=False, separators=(",", ":"))
+            print("[info] sector_signals.json 已生成（板块买卖点信号）", flush=True)
 
     tpl = os.path.join(ROOT, "tools", "site_index_template.html")
     with open(tpl, encoding="utf-8") as f:
