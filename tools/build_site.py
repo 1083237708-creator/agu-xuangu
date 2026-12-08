@@ -1060,24 +1060,8 @@ def main() -> None:
                   flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] 指数诊断异常（不中断）：{str(e)[:100]}", flush=True)
-        try:
-            from app.sector_signals import sector_signals
-
-            if args.limit:
-                from app.sector import _summary as _sec_summary
-
-                _rows = _sec_summary() or []
-                _names = [r["industry"] for r in _rows[:10]]
-                v2_market["sector_signals"] = sector_signals(names=_names)
-                v2_market["sector_signals"]["note"] += "（子集构建仅覆盖前 10 个行业）"
-            else:
-                v2_market["sector_signals"] = sector_signals()
-            _ss = v2_market["sector_signals"]
-            print(f"[info] 板块信号完成：{_ss.get('total', 0)} 个行业，系统回测 "
-                  f"{_ss.get('system', {}).get('trades', 0)} 笔，判定 "
-                  f"{_ss.get('system', {}).get('verdict', '—')}", flush=True)
-        except Exception as e:  # noqa: BLE001
-            print(f"[warn] 板块信号异常（不中断）：{str(e)[:100]}", flush=True)
+        # 板块买卖点信号（sector_signals）已按用户 2026-12-09 反馈整块下线：
+        # 不再预热、不再生成 sector_signals.json，前端区块同步移除。
         print(f"[info] v2 预热完成：情绪 {v2_market['sentiment'].get('phase')}"
               f" {v2_market['sentiment'].get('score')} 分，板块决策 "
               f"{len(v2_market['sector_decisions'].get('sectors', []))} 个，"
@@ -1423,12 +1407,33 @@ def main() -> None:
     #    技术分，各 Top 20，写 boards.json。口径与日期随榜标注；个股资金
     #    数据在 _process_one 已随 analyze 的资金证据一并取回（cap.net3），
     #    这里只做排序截断，不再额外发请求。——
-    def _top20(key: str, valkey: str) -> list[dict]:
-        rows = [e for e in search_idx if e.get(valkey) is not None]
+    def _top20(key: str, valkey: str, entries=None) -> list[dict]:
+        rows = [e for e in (search_idx if entries is None else entries)
+                if e.get(valkey) is not None]
         rows.sort(key=lambda e: -e[valkey])
         return [{"c": e["c"], "v": e[valkey],
                  **({"d": e["csd"]} if key == "capital" else {})}
                 for e in rows[:20]]
+
+    def _rank_boards(entries) -> dict:
+        """单项榜四件套（资金/换手/形态/技术），与 boards.json 同结构同口径；
+        专区以专区池 entries 单独成榜（用户 2026-12-09：非主板内部要与
+        主板同套榜单）。"""
+        return {
+            "capital": {"title": "资金榜 · 超大单 3 日净流入",
+                        "note": "新浪 MoneyFlow 超大单口径，3 日净额（亿元）；"
+                                "日期为各股资金流最新日期（非主板池内单独成榜）",
+                        "rows": _top20("capital", "cap3", entries)},
+            "turnover": {"title": "换手榜 · 收盘换手率",
+                         "note": "收盘换手率（%）：腾讯快照口径，缺失时以当日成交量/流通股本自算兜底（非主板池内单独成榜）",
+                         "rows": _top20("turnover", "turn", entries)},
+            "pattern": {"title": "形态榜 · 形态分",
+                        "note": "引擎形态分（K线/均线/底部形态综合，非主板池内单独成榜）",
+                        "rows": _top20("pattern", "scp", entries)},
+            "tech": {"title": "技术榜 · 技术分",
+                     "note": "引擎技术分（63 项指标状态加权，非主板池内单独成榜）",
+                     "rows": _top20("tech", "sct", entries)},
+        }
 
     boards = {
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -1659,6 +1664,7 @@ def main() -> None:
             "top50": [e["s"] for e in x_by_score[:50]],
             "boards": {k: [e["s"] for e in x_by_score if e["bd"] == k][:50]
                        for k in EXP_LABELS},
+            "rank_boards": _rank_boards(x_idx),
             "search": sorted(x_idx, key=lambda e: e["c"]),
             "note": ("创业板（300/301 开头）· 科创板（688 开头）· ST（名称含 "
                      "ST，跨板块按名称判定）专区：与主板同一套引擎全套分析"
@@ -1837,12 +1843,6 @@ def main() -> None:
                 json.dump(v2_market["index_diag"], f,
                           ensure_ascii=False, separators=(",", ":"))
             print("[info] indices.json 已生成（指数诊断卡）", flush=True)
-        if v2_market.get("sector_signals"):
-            with open(os.path.join(args.out, "sector_signals.json"), "w",
-                      encoding="utf-8") as f:
-                json.dump(v2_market["sector_signals"], f,
-                          ensure_ascii=False, separators=(",", ":"))
-            print("[info] sector_signals.json 已生成（板块买卖点信号）", flush=True)
 
     tpl = os.path.join(ROOT, "tools", "site_index_template.html")
     with open(tpl, encoding="utf-8") as f:

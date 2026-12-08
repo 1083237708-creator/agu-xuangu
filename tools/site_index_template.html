@@ -93,6 +93,9 @@
   footer{color:var(--sub); font-size:11px; text-align:center; padding:14px 16px 4px; line-height:1.6}
   .muted{color:var(--sub); font-size:12px}
   .lean{font-size:13px; font-weight:700}
+  .chipgrid{display:flex; flex-wrap:wrap; gap:6px; padding:2px 2px 8px}
+  .chipgrid a{font-size:12px; color:var(--gold); border:1px solid var(--line);
+    border-radius:999px; padding:3px 9px; text-decoration:none; background:var(--card)}
   .chips{display:flex; gap:6px; overflow-x:auto; padding:2px 2px 10px; -webkit-overflow-scrolling:touch}
   .chips a{flex:0 0 auto; font-size:12px; color:var(--gold); border:1px solid var(--line);
     border-radius:999px; padding:4px 10px; text-decoration:none; background:var(--card)}
@@ -196,6 +199,7 @@
   </section>
   <section class="view" id="v-detail"></section>
   <section class="view" id="v-strat"><p class="muted" style="padding:16px 2px">加载策略库…</p></section>
+  <section class="view" id="v-zone"><p class="muted" style="padding:16px 2px">加载非主板数据…</p></section>
 </main>
 <div id="refreshDock"><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据并重渲染全站">刷新数据</button><div id="refreshNote">盘中数据约每 1 分钟更新一次，点上方「刷新数据」获取最新发布数据</div></div>
 <footer id="foot"></footer>
@@ -208,6 +212,7 @@
   <button data-v="search">搜索</button>
   <button data-v="detail">个股</button>
   <button data-v="strat">策略库</button>
+  <button data-v="zone">非主板</button>
 </nav>
 <script>
 "use strict";
@@ -244,6 +249,25 @@ function spark(cv, data, color){
 }
 
 const BDLBL = {cyb: "创业板", kcb: "科创板", st: "ST"};
+/* 名称→条目索引（板块强势股/龙头只有名称或代码时的点开解析，主板与
+   非主板条目同形状；同名取先注册者）。 */
+let byName = {};
+function regName(e){ if (e && e.n && !byName[e.n]) byName[e.n] = e; }
+function resolveStock(code, name){
+  if (code && byPlain[code]) return byPlain[code];
+  if (code && typeof XPLAIN !== "undefined" && XPLAIN[code]) return XPLAIN[code];
+  if (name && byName[name]) return byName[name];
+  return null;
+}
+function stockLink(code, name, chg){
+  const e = resolveStock(code, name);
+  const nm = escT(name || (e ? e.n : code) || "—");
+  const ch = chg == null ? "" : ` <span class="${cls(chg)}">${sgn(chg)}</span>`;
+  return e ? `<a href="javascript:void(0)" onclick="openDetail('${e.s}')" style="color:var(--gold)">${nm}</a>${ch}` : `${nm}${ch}`;
+}
+function sectorLink(name){
+  return `<a href="javascript:void(0)" onclick="openSector('${escT(name)}')" style="color:var(--gold)">${escT(name)}</a>`;
+}
 function entryCard(e, rank){
   return `<div class="card" onclick="openDetail('${e.s}')">
     ${rank != null ? `<div class="rank">${rank}</div>` : ""}
@@ -271,16 +295,16 @@ function marketPanel(){
   const wind = Object.keys(tags).filter(k => tags[k].label === "顺风");
   const head = Object.keys(tags).filter(k => tags[k].label === "逆风");
   const fund = (MKT.sector_fund_top10 || []).map((x, i) =>
-    `<div class="kv"><span class="k">${i + 1}. ${x.name}（领涨 ${x.leader || "—"}）</span>
+    `<div class="kv"><span class="k">${i + 1}. ${sectorLink(x.name)}（领涨 ${x.leader || "—"}）</span>
      <span class="val"><span class="${cls(x.net_yi)}" style="font-weight:700">${x.net_yi > 0 ? "+" : ""}${fmt(x.net_yi)}亿</span>
      <span class="muted">板块 ${sgn(x.chg)}</span></span></div>`).join("");
   const ratingCol = r => r === "进攻" ? "#ef5350" : (r === "回避" ? "#26a69a" : "#f0b90b");
   const secs = (MKT.sector_decisions || []).map(x =>
     `<div class="th-item"><span class="pill" style="border-color:${ratingCol(x.rating)};color:${ratingCol(x.rating)};font-weight:700">${x.rating} ${x.score}</span>
-     <b>${x.industry}</b><div class="t muted">${x.evidence || ""}</div>
-     ${(x.top3 && x.top3.length) ? `<div class="t">强势股：${x.top3.map(t => `${t.name}(${t.code || "—"}) <span class="${cls(t.chg)}">${sgn(t.chg)}</span>`).join(" · ")}</div>` : ""}</div>`).join("");
+     <b>${sectorLink(x.industry)}</b><div class="t muted">${x.evidence || ""}</div>
+     ${(x.top3 && x.top3.length) ? `<div class="t">强势股：${x.top3.map(t => stockLink(t.code, t.name, t.chg)).join(" · ")}</div>` : ""}</div>`).join("");
   const ovwRow = x => `<div class="th-item"><span class="pill" style="border-color:${scoreColor(x.score)};color:${scoreColor(x.score)};font-weight:700">${x.state} ${x.score}</span>
-     <b>${escT(x.industry)}</b> <span class="muted">${x.pos_zone ? x.pos_zone + "（分位 " + fmt(x.pos * 100, 0) + "%）" : "位置缺失"} · 20日 ${x.chg20 == null ? "—" : sgn(x.chg20)}${x.bull14 != null ? ` · 指标多头 ${x.bull14}/14（转多 ${x.turned_bull ?? 0} / 转空 ${x.turned_bear ?? 0}）` : " · 指标共振缺失"}</span>
+     <b>${sectorLink(x.industry)}</b> <span class="muted">${x.pos_zone ? x.pos_zone + "（分位 " + fmt(x.pos * 100, 0) + "%）" : "位置缺失"} · 20日 ${x.chg20 == null ? "—" : sgn(x.chg20)}${x.bull14 != null ? ` · 指标多头 ${x.bull14}/14（转多 ${x.turned_bull ?? 0} / 转空 ${x.turned_bear ?? 0}）` : " · 指标共振缺失"}</span>
      <div class="t muted">${escT(x.advice || "")}</div></div>`;
   const ovw = MKT.sector_overview || {};
   const ovwHtml = (ovw.top10 && ovw.top10.length) ? `<div class="box"><h3>行业指数概览 · 最强 Top 10（同花顺行业口径）</h3>
@@ -318,19 +342,31 @@ function renderCats(){
 function catsPanel(){
   if (!CATS || !CATS.boards) return '<p class="muted">分类榜单数据缺失。</p>';
   const boards = CATS.boards;
-  const chips = boards.map((b, i) =>
-    `<a href="#bd${i}">${escT(b.title)} · ${b.count}</a>`).join("");
+  /* 选择器（用户 2026-12-09）：原顶部横向长条滑动太累，改按组平铺的
+     网格——形态 / 信号 / 战法 / 公式四组全部展开、一眼选完，点任意
+     一个跳到对应榜（榜内每类只列 Top 10）。 */
+  const grpOf = t => { const g = String(t || "").split(" · ")[0]; return g || "其他"; };
+  const groups = [];
+  boards.forEach((b, i) => {
+    const g = grpOf(b.title);
+    let slot = groups.find(x => x.g === g);
+    if (!slot) { slot = {g, items: []}; groups.push(slot); }
+    slot.items.push([b, i]);
+  });
+  const picker = groups.map(({g, items}) =>
+    `<div class="muted" style="margin:8px 2px 2px;font-weight:700">${escT(g)}类 · ${items.length} 个榜</div>
+     <div class="chipgrid">${items.map(([b, i]) => `<a href="#bd${i}">${escT(b.title)} · ${b.count}</a>`).join("")}</div>`).join("");
   const body = boards.map((b, i) => {
-    const cards = (b.codes || []).slice(0, 20)
+    const cards = (b.codes || []).slice(0, 10)
       .map(cd => byPlain[cd]).filter(Boolean)
       .map(e => entryCard(e)).join("");
     return `<h2 class="sec" id="bd${i}">${escT(b.title)}
       <span class="muted" style="font-weight:400">共 ${b.count} 只</span></h2>
       ${b.note ? `<p class="muted" style="margin:0 2px 6px">${escT(b.note)}</p>` : ""}
       ${cards || '<p class="muted">该分类今日无命中（0 只）</p>'}
-      ${b.count > 20 ? `<p class="muted" style="margin:4px 2px 0">仅显示前 20 只（按综合评分排序），其余可用搜索查看</p>` : ""}`;
+      ${b.count > 10 ? `<p class="muted" style="margin:4px 2px 0">仅显示前 10 只（按综合评分排序），其余可用搜索查看</p>` : ""}`;
   }).join("");
-  return `<h2 class="sec">分类榜单</h2><div class="chips">${chips}</div>${body}`;
+  return `<h2 class="sec">分类榜单</h2>${picker}${body}`;
 }
 /* ---------- 首页单项榜（boards.json，构建时算好） ---------- */
 let BOARDS = null;
@@ -386,34 +422,66 @@ function lhbHomePanel(){
       <div class="chg" style="color:var(--sub);font-weight:400">净买额</div></div></div>`;
     }).join("");
 }
-/* ---------- 首页扩展专区（xindex.json：创业板/科创板/ST，单独成栏） ----------
-   专区数据与主板完全隔离：自己的 xindex.json + data/x/ 详情；不注册进
-   bySym/byPlain（主板分类榜/单项榜/策略库按代码查表，天然不会混入）。 */
-let XD = null, XBY = {}, XTAB = "all";
+/* ---------- 非主板（xindex.json：创业板/科创板/ST，独立栏单独成榜） ----------
+   用户 2026-12-09：非主板从总览移出，做成与盘中/ETF 并列的独立栏
+   （底部导航最后一栏），改名「非主板」；栏内与主板同套榜单：综合榜 +
+   资金/换手/形态/技术单项榜（rank_boards，专区池内单独成榜）+ 专区
+   盘中快照。专区数据与主板完全隔离：自己的 xindex.json + data/x/
+   详情；不注册进 bySym/byPlain（主板分类榜/单项榜/策略库按代码查表，
+   天然不会混入），只进 XBY/XPLAIN/byName 供专区栏与板块成员解析。 */
+let XD = null, XBY = {}, XPLAIN = {}, XTAB = "all";
 async function loadExpansion(){
   try {
     const r = await fetch("xindex.json", {cache: "no-store"});
     if (r.ok) {
       XD = await r.json();
-      (XD.search || []).forEach(e => { XBY[e.s] = e; });
+      (XD.search || []).forEach(e => { XBY[e.s] = e; XPLAIN[e.c] = e; regName(e); });
       const xn = $("#xtotal_n");
-      if (xn) xn.textContent = `；非主板专区（创业板/科创板/ST）另 ${XD.ok ?? (XD.search || []).length} 只`;
-      if (D) renderHome();
+      if (xn) xn.textContent = `；非主板（创业板/科创板/ST）另 ${XD.ok ?? (XD.search || []).length} 只（见底部「非主板」栏）`;
+      if (curViewName() === "zone") renderZone();
     }
-  } catch (e) { /* xindex.json 缺失时专区不显示，首页照常 */ }
+  } catch (e) { /* xindex.json 缺失时非主板栏显示缺失，其他页照常 */ }
 }
-function setXTab(k){ XTAB = k; renderHome(); }
-function xPanel(){
-  if (!XD || !(XD.search || []).length) return "";
+function setXTab(k){ XTAB = k; renderZone(); }
+function zoneBoardRow(r, i, valHtml){
+  const e = XPLAIN[r.c];
+  return `<div class="card" ${e ? `onclick="openDetail('${e.s}')"` : ""}>
+    <div class="rank">${i + 1}</div>
+    <div class="grow"><div class="nm">${escT(e ? e.n : r.c)}${e && e.bd ? `<span class="bdtag ${e.bd}">${BDLBL[e.bd] || e.bd}</span>` : ""}</div>
+    <div class="cd">${r.c}${r.d ? " · 资金日期 " + escT(r.d) : ""} · 现价 ${e ? fmt(e.p) : "—"} <span class="${e ? cls(e.chg) : ""}">${e ? sgn(e.chg) : ""}</span></div></div>
+    <div class="price"><div class="p" style="font-size:15px">${valHtml}</div></div></div>`;
+}
+function zoneBoardsPanel(){
+  if (!XD || !XD.rank_boards) return "";
+  const B = XD.rank_boards;
+  const sec = (b, fmtV) => (!b || !b.rows || !b.rows.length) ? "" :
+    `<h2 class="sec">${escT(b.title)} Top 20</h2><p class="muted" style="margin:0 2px 6px">${escT(b.note)}</p>` +
+    b.rows.map((r, i) => zoneBoardRow(r, i, fmtV(r))).join("");
+  return sec(B.capital, r => `<span class="${cls(r.v)}">${r.v > 0 ? "+" : ""}${fmt(r.v)}亿</span>`) +
+    sec(B.turnover, r => fmt(r.v) + "%") +
+    sec(B.pattern, r => r.v + " 分") +
+    sec(B.tech, r => r.v + " 分");
+}
+function renderZone(){
+  const host = $("#v-zone");
+  if (!host) return;
+  if (!XD || !(XD.search || []).length) {
+    host.innerHTML = '<p class="muted" style="padding:16px 2px">非主板数据缺失（旧构建无 xindex.json）。</p><div id="zoneintra"></div>';
+    loadXIntra();
+    return;
+  }
   const cnt = XD.counts || {};
-  const tabs = [["all", "综合 Top50"], ["cyb", "创业板"], ["kcb", "科创板"], ["st", "ST"]];
+  const tabs = [["all", "综合 Top30"], ["cyb", "创业板"], ["kcb", "科创板"], ["st", "ST"]];
   const list = XTAB === "all" ? (XD.top50 || []) : ((XD.boards || {})[XTAB] || []);
-  const cards = list.map(s => XBY[s]).filter(Boolean)
+  const cards = list.slice(0, 30).map(s => XBY[s]).filter(Boolean)
     .map((e, i) => entryCard(e, i + 1)).join("");
-  return `<h2 class="sec">非主板专区</h2>
+  host.innerHTML = `<h2 class="sec">非主板</h2>
   <p class="muted" style="margin:0 2px 6px;line-height:1.6">创业板 / 科创板 / ST · 与主板同套分析，单独成榜。共 ${XD.ok ?? XD.search.length} 只（创业板 ${cnt.cyb ?? "—"} · 科创板 ${cnt.kcb ?? "—"} · ST ${cnt.st ?? "—"}），数据日期 ${escT(XD.trade_date || "")}。与主板同一套引擎全套分析（形态/技术/理论/资金/综合评分/关键位/筹码/缠论精算），不并入主板任何榜单。ST 为名称含 ST 的股票（跨板块按名称判定）；退市整理期不收录。</p>
   <div class="xtabs">${tabs.map(([k, l]) => `<button class="${XTAB === k ? "on" : ""}" onclick="setXTab('${k}')">${l}</button>`).join("")}</div>
-  ${cards || '<p class="muted">该分类暂无数据</p>'}`;
+  ${cards || '<p class="muted">该分类暂无数据</p>'}
+  ${zoneBoardsPanel()}
+  <div id="zoneintra"></div>`;
+  loadXIntra();
 }
 /* ---------- 首页指数诊断卡（indices.json，超越轮） ---------- */
 let IDX = null;
@@ -438,47 +506,73 @@ function indicesPanel(){
   return `<h2 class="sec">指数诊断</h2><div style="display:flex;flex-wrap:wrap;gap:8px">${cards}</div>
   <p class="muted" style="margin:6px 2px 0;line-height:1.6">${escT(IDX.note || "")}${(IDX.missing || []).length ? ` 缺失未列：${IDX.missing.map(m => escT(m.name)).join("、")}。` : ""}</p>`;
 }
-/* ---------- 首页板块买卖点信号（sector_signals.json，超越轮） ---------- */
-let SECSIG = null;
-async function loadSecSig(){
-  try {
-    const r = await fetch("sector_signals.json", {cache: "no-store"});
-    if (r.ok) { SECSIG = await r.json(); if (D) renderHome(); }
-  } catch (e) { /* sector_signals.json 缺失时区块不显示 */ }
+/* ---------- 板块数据视图（点板块名进入：决策/资金/概览/轮动四源合并） ----------
+   数据全部来自已发布文件：market.json 的 sector_decisions（含涨停成员
+   名单 members、强势股 top3、总成交额）/ sector_fund_top10 /
+   sector_overview 与 rotation.json；查不到的字段如实标缺失，不硬凑。
+   板块内个股点开 = 与搜索同一个股详情页（最近收盘分析）。 */
+let SECCUR = null;
+function openSector(name){
+  SECCUR = name; curKind = "sector"; etfCur = null; IDXCUR = null; cur = null;
+  switchView("detail");
+  renderSectorDetail();
 }
-const SIGCOL = {"买入": "#ef5350", "持有": "#f0b90b", "卖出": "#4f8ff7", "止损": "#26a69a", "空仓等待": "#8b96a5", "缺失": "#8b96a5"};
-function sigRow(x){
-  if (!x.series_ok) return `<div class="th-item"><span class="pill" style="border-color:#8b96a5;color:#8b96a5">缺失</span> <b>${escT(x.industry)}</b> <span class="muted">${escT(x.note || "")}</span></div>`;
-  const ps = x.pair_stats || {};
-  return `<div class="th-item"><span class="pill" style="border-color:${SIGCOL[x.status] || "#8b96a5"};color:${SIGCOL[x.status] || "#8b96a5"};font-weight:700">${escT(x.status)}</span>
-   <b>${escT(x.industry)}</b> <span class="muted">${escT(x.pair)}${x.low_sample ? "（低样本）" : ""}${x.trigger_date ? ` · 触发 ${x.trigger_date}` : ""}${x.status === "持有" || x.status === "买入" ? ` · 已持有 ${x.days_held} 天${x.open_ret != null ? ` · 浮动 ${sgn(x.open_ret)}` : ""}` : ""}${x.status === "空仓等待" && x.last_exit ? ` · 上次离场 ${x.last_exit}` : ""}</span>
-   <div class="t muted">该对历史：${ps.trades ?? 0} 笔 · 胜率 ${ps.win_rate == null ? "—" : fmt(ps.win_rate, 1) + "%"} · 平均 ${ps.avg_ret == null ? "—" : sgn(ps.avg_ret)} · 推荐均线 ${escT(x.rec_ma || "—")} · 指数 ${fmt(x.close)}（${escT(x.date || "")}）</div></div>`;
-}
-function secSigPanel(){
-  if (!SECSIG || !(SECSIG.industries || []).length) return "";
-  const sy = SECSIG.system || {};
-  const cnt = SECSIG.counts || {};
-  const active = SECSIG.industries.filter(x => x.status !== "空仓等待");
-  const idle = SECSIG.industries.filter(x => x.status === "空仓等待");
-  return `<h2 class="sec">板块买卖点信号（双指标状态机）</h2>
-  <div class="box" ${sy.warn ? 'style="border-color:#ef5350"' : ""}><h3>系统回测有效性：<span style="color:${sy.warn ? "#ef5350" : "#f0b90b"}">${escT(sy.verdict || "缺失")}</span></h3>
+function renderSectorDetail(){
+  const name = SECCUR;
+  const host = $("#v-detail");
+  const dec = ((MKT && MKT.sector_decisions) || []).find(x => x.industry === name);
+  const fund = ((MKT && MKT.sector_fund_top10) || []).find(x => x.name === name);
+  const ovwAll = MKT && MKT.sector_overview
+    ? (MKT.sector_overview.top10 || []).concat(MKT.sector_overview.avoid5 || []) : [];
+  const ovw = ovwAll.find(x => x.industry === name);
+  const rot = ROT && ROT.industries
+    ? (ROT.industries.top || []).concat(ROT.industries.bottom || []).find(x => x.name === name) : null;
+  if (!dec && !fund && !ovw && !rot) {
+    host.innerHTML = `<p class="muted" style="padding:16px 2px">「${escT(name)}」板块数据缺失（不在板块决策 / 资金前排 / 行业概览名单内）。</p>`;
+    return;
+  }
+  const NA = '<span class="muted">缺失</span>';
+  const cell = (k, v) => `<div class="cell"><div class="k">${k}</div><div class="v" style="font-size:14px">${v}</div></div>`;
+  const pct = v => v == null ? NA : `<span class="${cls(v)}">${sgn(v)}</span>`;
+  const yi = v => v == null ? NA : `<span class="${cls(v)}">${v > 0 ? "+" : ""}${fmt(v)}亿</span>`;
+  const ratingCol = r => r === "进攻" ? "#ef5350" : (r === "回避" ? "#26a69a" : "#f0b90b");
+  const srow = t => {
+    const e = resolveStock(t.code, t.name);
+    if (e) return entryCard(e);
+    const basis = t.basis || (t.lbc ? `${t.lbc} 连板 · 封单 ${fmt(t.fund_yi)} 亿` : "");
+    return `<div class="card"><div class="grow"><div class="nm">${escT(t.name)}</div>
+      <div class="cd">${escT(t.code || "代码缺失")}${basis ? " · " + escT(basis) : ""} · 本站个股索引未收录（无详情）</div></div>
+      <div class="price"><div class="chg ${cls(t.chg)}">${sgn(t.chg)}</div></div></div>`;
+  };
+  const members = dec ? (dec.members && dec.members.length ? dec.members : (dec.top3 || [])) : [];
+  host.innerHTML = `
+    <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
+      <span class="nm" style="font-size:19px">${escT(name)}</span><span class="muted">行业板块</span>
+      ${dec ? `<span class="pill" style="border-color:${ratingCol(dec.rating)};color:${ratingCol(dec.rating)};font-weight:700">${escT(dec.rating)} ${dec.score}</span>` : ""}
+      ${ovw ? `<span class="pill">${escT(ovw.state)} ${ovw.score}</span>` : ""}</div>
+    <p class="muted" style="margin:0 2px 8px;line-height:1.6">数据日期 ${escT((MKT && MKT.trade_date) || (D && D.trade_date) || "—")} · 来源：同花顺行业汇总（AKShare）+ 东财 push2ex 涨停池 + 行业指数序列；个股点开为最近收盘分析（与搜索同页）。</p>
     <div class="grid">
-      <div class="cell"><div class="k">历史交易</div><div class="v">${sy.trades ?? "—"} 笔</div></div>
-      <div class="cell"><div class="k">胜率</div><div class="v">${sy.win_rate == null ? "—" : fmt(sy.win_rate, 1) + "%"}</div></div>
-      <div class="cell"><div class="k">平均收益/笔</div><div class="v">${sy.avg_ret == null ? "—" : sgn(sy.avg_ret)}</div></div>
-      <div class="cell"><div class="k">平均持有</div><div class="v">${sy.avg_hold_days ?? "—"} 天</div></div>
-      <div class="cell"><div class="k">最大回撤</div><div class="v">${sy.max_drawdown_pct == null ? "—" : fmt(sy.max_drawdown_pct, 1) + "%"}</div></div>
-      <div class="cell"><div class="k">夏普（近似）</div><div class="v">${sy.sharpe ?? "—"}</div></div>
-      <div class="cell"><div class="k">盈亏比</div><div class="v">${sy.pl_ratio ?? "—"}</div></div>
-      <div class="cell"><div class="k">盈利因子</div><div class="v">${sy.profit_factor ?? "—"}</div></div>
+      ${cell("板块涨跌幅", pct(dec ? dec.chg : (fund ? fund.chg : null)))}
+      ${cell("主力净流入（同花顺口径）", yi(dec ? dec.net_yi : (fund ? fund.net_yi : null)))}
+      ${cell("总成交额", dec && dec.amount_yi != null ? fmt(dec.amount_yi) + "亿" : NA)}
+      ${cell("上涨 / 下跌家数", dec ? `${dec.up} / ${dec.down}` : NA)}
+      ${cell("上涨占比", dec && dec.up_ratio != null ? fmt(dec.up_ratio, 1) + "%" : NA)}
+      ${cell("涨停家数", dec && dec.limit_up != null ? dec.limit_up + " 只" : NA)}
+      ${cell("20 日涨幅（行业指数）", pct(ovw ? ovw.chg20 : null))}
+      ${cell("120 日位置", ovw ? `${escT(ovw.pos_zone || "—")}${ovw.pos != null ? "（分位 " + fmt(ovw.pos * 100, 0) + "%）" : ""}` : NA)}
+      ${cell("指标多头（14 项）", ovw && ovw.bull14 != null ? `${ovw.bull14}/14（转多 ${ovw.turned_bull ?? 0} / 转空 ${ovw.turned_bear ?? 0}）` : NA)}
+      ${cell("轮动评分", rot ? `<b style="color:${scoreColor(rot.score)}">${fmt(rot.score, 1)} 分</b>（第 ${rot.rank ?? "—"} 名）` : NA)}
+      ${cell("相对强弱 5日 / 20日", rot ? `${pct(rot.rs5)} / ${pct(rot.rs20)}` : NA)}
+      ${cell("广度（上涨占比，轮动口径）", rot && rot.breadth != null ? fmt(rot.breadth, 0) + "%" : NA)}
     </div>
-    <div class="muted" style="margin-top:6px;line-height:1.6">${escT(sy.note || "")}</div></div>
-  <div class="box"><h3>行业信号状态（共 ${SECSIG.total || 0} 个行业）</h3>
-    <div class="muted" style="margin-bottom:4px">${Object.entries(cnt).map(([k, v]) => `${k} ${v}`).join(" · ")} · 与「行业指数概览」分工：概览看评分强弱，本表看信号状态；行业指数日期为源数据最新日。</div>
-    ${active.map(sigRow).join("") || '<div class="muted">当前无买入/持有/卖出/止损状态的行业</div>'}
-    ${idle.length ? `<details class="chgbox" style="margin-top:6px"><summary>空仓等待的 ${idle.length} 个行业</summary><div style="margin-top:6px">${idle.map(sigRow).join("")}</div></details>` : ""}
-    <div class="muted" style="margin-top:6px;line-height:1.6">${escT(SECSIG.note || "")}</div>
-    <div class="muted" style="margin-top:4px;line-height:1.6">口径：信号与胜率均为本站模型历史样本统计，不代表未来表现。</div></div>`;
+    ${dec && dec.leader ? `<div class="box" style="margin-top:10px"><h3>板块龙头</h3>
+      <div class="t" style="line-height:1.7">${stockLink("", dec.leader.name, dec.leader.chg)}${dec.leader.sealed ? ' <span class="bulltag">已封板</span>' : ""}</div>
+      <div class="muted" style="margin-top:4px;line-height:1.6">${escT(dec.evidence || "")}</div></div>` : ""}
+    ${ovw && ovw.advice ? `<div class="box"><h3>概览研判（规则生成）</h3><div style="line-height:1.7">${escT(ovw.advice)}</div></div>` : ""}
+    ${members.length ? `<h2 class="sec">板块强势股 / 涨停成员（${members.length} 只）</h2>` +
+      members.map(srow).join("") +
+      `<p class="muted" style="margin:4px 2px 0;line-height:1.6">口径：涨停成员来自东财涨停池按行业归属匹配（连板数→封单额排序）；未被本站个股索引收录的只列数据、不提供详情。</p>` : ""}
+    ${!members.length ? '<p class="muted" style="margin-top:10px">该板块暂无涨停成员 / 强势股名单数据。</p>' : ""}`;
 }
 /* ---------- 行业轮动评分 + 风格温度计（rotation.json，侦察整合轮） ---------- */
 let ROT = null;
@@ -491,7 +585,7 @@ async function loadRotation(){
 function rotationPanel(){
   if (!ROT || !ROT.meta) return "";
   const ind = ROT.industries || {};
-  const row = (x, i) => `<div class="kv"><span class="k">${x.rank ?? i + 1}. ${escT(x.name)}${x.tag ? ` <span class="pill">${escT(x.tag)}</span>` : ""}${x.mom_missing ? ' <span class="muted">动量缺失</span>' : ""}</span><span class="val"><b style="color:${scoreColor(x.score)}">${fmt(x.score, 1)} 分</b> · 相对强弱 5日 ${x.rs5 == null ? "—" : sgn(x.rs5)} / 20日 ${x.rs20 == null ? "—" : sgn(x.rs20)} · 资金 ${x.net_yi == null ? "—" : (x.net_yi > 0 ? "+" : "") + fmt(x.net_yi) + "亿"} · 广度 ${x.breadth == null ? "—" : fmt(x.breadth, 0) + "%"}</span></div>`;
+  const row = (x, i) => `<div class="kv"><span class="k">${x.rank ?? i + 1}. ${sectorLink(x.name)}${x.tag ? ` <span class="pill">${escT(x.tag)}</span>` : ""}${x.mom_missing ? ' <span class="muted">动量缺失</span>' : ""}</span><span class="val"><b style="color:${scoreColor(x.score)}">${fmt(x.score, 1)} 分</b> · 相对强弱 5日 ${x.rs5 == null ? "—" : sgn(x.rs5)} / 20日 ${x.rs20 == null ? "—" : sgn(x.rs20)} · 资金 ${x.net_yi == null ? "—" : (x.net_yi > 0 ? "+" : "") + fmt(x.net_yi) + "亿"} · 广度 ${x.breadth == null ? "—" : fmt(x.breadth, 0) + "%"}</span></div>`;
   const sty = (ROT.style || []).map(s2 => s2.missing
     ? `<div class="kv"><span class="k">${escT(s2.label)}</span><span class="val">缺失：${escT(s2.missing)}</span></div>`
     : `<div class="kv"><span class="k">${escT(s2.label)}</span><span class="val"><b>${escT(s2.leader)}占优</b> · 比值 5日 ${sgn(s2.chg5)} / 20日 ${sgn(s2.chg20)} · 近 250 日分位 ${s2.pct250 == null ? "—" : fmt(s2.pct250, 0) + "%"}（${escT(s2.date || "")}）</span></div>`).join("");
@@ -669,10 +763,9 @@ function refPanel(){
   return out;
 }
 function renderHome(){
-  $("#v-home").innerHTML = indicesPanel() + marketPanel() + secSigPanel() + rotationPanel() + changesPanel() + boardsPanel() + lhbHomePanel() + refPanel() +
-    `<h2 class="sec">综合评分榜 Top 50（本站覆盖 · 主板非ST）</h2>` +
-    D.top100.slice(0, 50).map((s, i) => entryCard(bySym[s], i + 1)).join("") +
-    xPanel();
+  $("#v-home").innerHTML = indicesPanel() + marketPanel() + rotationPanel() + changesPanel() + boardsPanel() + lhbHomePanel() + refPanel() +
+    `<h2 class="sec">综合评分榜 Top 30（本站覆盖 · 主板非ST）</h2>` +
+    D.top100.slice(0, 30).map((s, i) => entryCard(bySym[s], i + 1)).join("");
 }
 
 /* ---------- 盘中快照 ---------- */
@@ -710,7 +803,11 @@ function intraCard(r, i, kind){
 async function loadIntra(force){
   if (intraLoaded && !force) return;
   try {
-    const r = await fetch("intraday.json", {cache: "no-store"});
+    /* 生成时间 bug 修复（用户 2026-12-09）：此前 fetch 只带 no-store，
+       普通刷新网页时会被 GitHub Pages CDN 边缘缓存挡住、反复拿到旧
+       intraday.json，顶部「生成于」时间纹丝不动。现每次拉取都带
+       _= 时间戳击穿缓存，显示的即本次拉到的最新快照的 generated_at。 */
+    const r = await fetch("intraday.json?_=" + Date.now(), {cache: "no-store"});
     if (!r.ok) throw new Error("http " + r.status);
     const s = await r.json();
     intraLoaded = true;
@@ -721,6 +818,9 @@ async function loadIntra(force){
     const list = (rows, kind) => rows && rows.length
       ? rows.map((x, i) => intraCard(x, i, kind)).join("")
       : '<p class="muted">暂无数据</p>';
+    /* 盘中瘦身（用户 2026-12-09 授权）：盘中只看资金与情绪——指数、
+       宽度、涨跌停、盘中情绪、板块资金前排、封单榜、盘口异动、成交额
+       前排；原涨幅/换手/跌幅 Top20 个股罗列整段删除。 */
     $("#v-intra").innerHTML = `
       <p class="muted" style="margin:2px 2px 8px">${s.mode === "close" ? "收盘快照" : "盘中快照"} · 生成于 ${s.generated_at || "—"}
       · 静态快照，约 1 分钟更新（平台调度可能延迟），非实时行情 · 个股详情为最近收盘数据（点任意股票查看）</p>
@@ -743,41 +843,37 @@ async function loadIntra(force){
         <div class="muted" style="margin-top:4px;line-height:1.6">${escT(s.sentiment.caliber || "")}</div></div>`
       : `<div class="box"><h3>盘中情绪</h3><div class="muted">情绪数据缺失（四池抓取失败）</div></div>`}
       ${(s.sector_funds && s.sector_funds.length) ? `<div class="box"><h3>行业资金盘中榜 Top 10（同花顺口径，净额）</h3>` +
-        s.sector_funds.map((x, i) => `<div class="kv"><span class="k">${i + 1}. ${escT(x.name)}（领涨 ${escT(x.leader || "—")}）</span>
+        s.sector_funds.map((x, i) => `<div class="kv"><span class="k">${i + 1}. ${sectorLink(x.name)}（领涨 ${escT(x.leader || "—")}）</span>
           <span class="val"><span class="${cls(x.net_yi)}" style="font-weight:700">${x.net_yi > 0 ? "+" : ""}${fmt(x.net_yi)}亿</span>
           <span class="muted">板块 ${sgn(x.chg)}</span></span></div>`).join("") + `</div>` : ""}
-      ${(s.seal_top && s.seal_top.length) ? `<h2 class="sec">涨停封单榜 Top 20（买一封单额）</h2>` +
-        s.seal_top.map((r, i) => `<div class="card" onclick="openDetail('${r.s}')">
+      ${(s.seal_top && s.seal_top.length) ? `<h2 class="sec">涨停封单榜 Top 10（买一封单额）</h2>` +
+        s.seal_top.slice(0, 10).map((r, i) => `<div class="card" onclick="openDetail('${r.s}')">
           <div class="rank">${i + 1}</div>
           <div class="grow"><div class="nm">${r.n}</div>
           <div class="cd">${r.c} · 封单 ${r.seal_vol} 手</div></div>
           <div class="price"><div class="p" style="font-size:14px">${amtTxt(r.seal_amt)}</div>
           <div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div></div>`).join("") : ""}
       ${(s.order_alerts && s.order_alerts.length) ? `<h2 class="sec">盘口异动（较上一快照）</h2>` +
-        s.order_alerts.map(a => `<div class="card">
+        s.order_alerts.slice(0, 8).map(a => `<div class="card">
           <div class="grow"><div class="nm">${a.n || a.c} <span class="bulltag">${a.label}</span></div>
           <div class="cd">${a.c} · 封单 ${amtTxt(a.prev_seal_amt)} → ${amtTxt(a.seal_amt)}（-${fmt(a.drop_pct, 1)}%）</div></div></div>`).join("") : ""}
-      <h2 class="sec">涨幅榜 Top 20</h2>${list(s.top_gainers, "pct")}
-      <h2 class="sec">成交额榜 Top 20</h2>${list(s.top_amount, "amt")}
-      <h2 class="sec">换手率榜 Top 20</h2>${list(s.top_turnover, "turn")}
-      <h2 class="sec">跌幅榜 Top 20</h2>${list(s.top_losers, "pct")}
+      <h2 class="sec">成交额榜 Top 10（资金集中地）</h2>${list((s.top_amount || []).slice(0, 10), "amt")}
       ${(s.news && s.news.length) ? `<h2 class="sec">新闻流（财联社电报）</h2>` +
-        s.news.map(n => `<div class="ref-item"><span class="dt">${escT(n.t)}</span>${n.good ? '<span class="bulltag">利好</span>' : ""}<br>${escT(n.title)}</div>`).join("") +
+        s.news.slice(0, 10).map(n => `<div class="ref-item"><span class="dt">${escT(n.t)}</span>${n.good ? '<span class="bulltag">利好</span>' : ""}<br>${escT(n.title)}</div>`).join("") +
         `<p class="muted" style="margin-top:6px;line-height:1.6">「利好」仅为标题关键词标记（中标/签约/增持/回购/预增/扭亏/获批/订单/合作/分红），未经核实；公司消息以巨潮公告为准。</p>`
       : `<h2 class="sec">新闻流（财联社电报）</h2><p class="muted">新闻数据缺失（电报抓取失败）</p>`}
       ${(s.news_jin10 && s.news_jin10.length) ? `<h2 class="sec">新闻流（金十快讯）</h2>` +
-        s.news_jin10.map(n => `<div class="ref-item"><span class="dt">${escT(n.t)} · 金十</span>${n.good ? '<span class="bulltag">利好</span>' : ""}<br>${escT(n.title)}</div>`).join("") +
+        s.news_jin10.slice(0, 10).map(n => `<div class="ref-item"><span class="dt">${escT(n.t)} · 金十</span>${n.good ? '<span class="bulltag">利好</span>' : ""}<br>${escT(n.title)}</div>`).join("") +
         `<p class="muted" style="margin-top:6px;line-height:1.6">来源：金十数据快讯（flash_newest，免费公开源，与财联社电报并列，口径独立）；「利好」同为标题关键词机械标记，未经核实。</p>`
       : `<h2 class="sec">新闻流（金十快讯）</h2><p class="muted">金十快讯数据缺失（抓取失败）</p>`}
       ${s.order_book_note ? `<p class="muted" style="margin-top:10px">${s.order_book_note}</p>` : ""}`;
-    await loadXIntra();
   } catch (e) {
     $("#v-intra").innerHTML = '<p class="muted" style="padding:16px 2px">暂无盘中快照（交易时段约 1 分钟更新一次，GitHub 调度可能延迟；15:00 后为收盘定格快照）。</p>';
-    await loadXIntra();
   }
 }
 
-/* ---------- 非主板专区盘中快照（xintraday.json：与主板同结构、专区单独统计） ---------- */
+/* ---------- 非主板盘中快照（xintraday.json：与主板同结构、专区单独统计；
+   渲染进「非主板」栏底部，不再挂在盘中页） ---------- */
 function xIntraCard(r, i, kind){
   const right = kind === "amt"
     ? `<div class="price"><div class="p" style="font-size:14px">${amtTxt(r.amount)}</div><div class="chg ${cls(r.pct)}">${sgn(r.pct)}</div></div>`
@@ -791,19 +887,19 @@ function xIntraCard(r, i, kind){
     ${right}</div>`;
 }
 async function loadXIntra(){
+  const host = $("#zoneintra");
+  if (!host) return;
   try {
-    const r = await fetch("xintraday.json", {cache: "no-store"});
+    const r = await fetch("xintraday.json?_=" + Date.now(), {cache: "no-store"});
     if (!r.ok) return;
     const z = await r.json();
-    const host = $("#v-intra");
-    if (!host || !z.breadth) return;
+    if (!z.breadth) return;
     const b = z.breadth || {};
     const list = (rows, kind) => rows && rows.length
       ? rows.map((x, i) => xIntraCard(x, i, kind)).join("")
       : '<p class="muted">暂无数据</p>';
-    const div = document.createElement("div");
-    div.innerHTML = `
-      <h2 class="sec">非主板专区 · 盘中快照</h2>
+    host.innerHTML = `
+      <h2 class="sec">非主板 · 盘中快照</h2>
       <p class="muted" style="margin:2px 2px 8px">${z.mode === "close" ? "收盘快照" : "盘中快照"} · 生成于 ${z.generated_at || "—"} · 静态快照，约 1 分钟更新（平台调度可能延迟）· 创业板 / 科创板 / ST 单独统计，与主板同一快照通道刷新 · 个股详情为最近收盘数据（点任意股票查看）</p>
       ${intraStaleHtml(z)}
       <div class="grid" style="grid-template-columns:repeat(2,1fr);margin-bottom:8px">
@@ -813,24 +909,21 @@ async function loadXIntra(){
           <div class="v"><span class="up">${z.limit_up ?? "—"}</span> / <span class="down">${z.limit_down ?? "—"}</span>
           <span class="muted" style="font-size:11px">· 共 ${b.total ?? "—"} 只</span></div></div>
       </div>
-      ${(z.seal_top && z.seal_top.length) ? `<h2 class="sec">专区涨停封单榜 Top 20（买一封单额）</h2>` +
-        z.seal_top.map((x, i) => `<div class="card" onclick="openDetail('${x.s}')">
+      ${(z.seal_top && z.seal_top.length) ? `<h2 class="sec">专区涨停封单榜 Top 10（买一封单额）</h2>` +
+        z.seal_top.slice(0, 10).map((x, i) => `<div class="card" onclick="openDetail('${x.s}')">
           <div class="rank">${i + 1}</div>
           <div class="grow"><div class="nm">${x.n}${x.bd ? `<span class="bdtag ${x.bd}">${BDLBL[x.bd] || x.bd}</span>` : ""}</div>
           <div class="cd">${x.c} · 封单 ${x.seal_vol} 手</div></div>
           <div class="price"><div class="p" style="font-size:14px">${amtTxt(x.seal_amt)}</div>
           <div class="chg ${cls(x.pct)}">${sgn(x.pct)}</div></div></div>`).join("") : ""}
       ${(z.order_alerts && z.order_alerts.length) ? `<h2 class="sec">专区盘口异动（较上一快照）</h2>` +
-        z.order_alerts.map(a => `<div class="card">
+        z.order_alerts.slice(0, 8).map(a => `<div class="card">
           <div class="grow"><div class="nm">${a.n || a.c} <span class="bulltag">${a.label}</span></div>
           <div class="cd">${a.c} · 封单 ${amtTxt(a.prev_seal_amt)} → ${amtTxt(a.seal_amt)}（-${fmt(a.drop_pct, 1)}%）</div></div></div>`).join("") : ""}
-      <h2 class="sec">专区涨幅榜 Top 20</h2>${list(z.top_gainers, "pct")}
-      <h2 class="sec">专区成交额榜 Top 20</h2>${list(z.top_amount, "amt")}
-      <h2 class="sec">专区换手率榜 Top 20</h2>${list(z.top_turnover, "turn")}
-      <h2 class="sec">专区跌幅榜 Top 20</h2>${list(z.top_losers, "pct")}
+      <h2 class="sec">专区成交额榜 Top 10</h2>${list((z.top_amount || []).slice(0, 10), "amt")}
+      <h2 class="sec">专区涨幅榜 Top 10</h2>${list((z.top_gainers || []).slice(0, 10), "pct")}
       ${z.caliber ? `<p class="muted" style="margin-top:10px">${escT(z.caliber)}</p>` : ""}`;
-    host.appendChild(div);
-  } catch (e) { /* xintraday.json 缺失时专区盘中段不显示，盘中页照常 */ }
+  } catch (e) { /* xintraday.json 缺失时专区盘中段不显示，非主板栏照常 */ }
 }
 
 /* ---------- 龙虎榜整版（lhb.json） ---------- */
@@ -885,7 +978,7 @@ function renderLhb(){
 
 /* ---------- ETF 专栏（etf.json + etfdata/<code>.json） ----------
    ROUND5：全部有行情的 ETF 均可点开详情（etfdata 全量生成）；榜单
-   成交额/涨幅/跌幅/规模/溢价率五榜，全部 Top 20（前端从 etf.json
+   成交额/涨幅/跌幅/规模/溢价率五榜，全部 Top 10（前端从 etf.json
    全量 rows 现算排序）。规模 = 腾讯行情总市值（ETF 口径即基金规模），
    溢价率 = 现价/IOPV−1；无此二字段的行（新浪兜底）不进规模/溢价榜。 */
 let etfLoaded = false, ETFD = null, etfCur = null;
@@ -917,18 +1010,18 @@ function drawEtfSparks(rows){
 }
 function etfBoardHtml(title, rows, valFn, note){
   if (!rows.length) return "";
-  return `<h2 class="sec">${title} Top 20</h2>` +
+  return `<h2 class="sec">${title} Top 10</h2>` +
     (note ? `<p class="muted" style="margin:0 2px 6px">${note}</p>` : "") +
     rows.map((r, i) => etfCard(r, i, valFn ? valFn(r) : null)).join("");
 }
 function renderEtf(){
   if (!ETFD) return;
   const rows = ETFD.rows || [];
-  const byAmt = rows.slice(0, 20);
-  const byGain = rows.filter(r => r.pct != null).slice().sort((a, b) => b.pct - a.pct).slice(0, 20);
-  const byLoss = rows.filter(r => r.pct != null).slice().sort((a, b) => a.pct - b.pct).slice(0, 20);
-  const byMcap = rows.filter(r => r.mcap != null).slice().sort((a, b) => b.mcap - a.mcap).slice(0, 20);
-  const byPrem = rows.filter(r => r.prem != null).slice().sort((a, b) => b.prem - a.prem).slice(0, 20);
+  const byAmt = rows.slice(0, 10);
+  const byGain = rows.filter(r => r.pct != null).slice().sort((a, b) => b.pct - a.pct).slice(0, 10);
+  const byLoss = rows.filter(r => r.pct != null).slice().sort((a, b) => a.pct - b.pct).slice(0, 10);
+  const byMcap = rows.filter(r => r.mcap != null).slice().sort((a, b) => b.mcap - a.mcap).slice(0, 10);
+  const byPrem = rows.filter(r => r.prem != null).slice().sort((a, b) => b.prem - a.prem).slice(0, 10);
   const shown = [...byAmt, ...byGain, ...byLoss, ...byMcap, ...byPrem];
   $("#v-etf").innerHTML = `
     <p class="muted" style="margin:2px 2px 8px;line-height:1.6">场内 ETF 共 <b style="color:var(--gold)">${ETFD.total ?? "—"}</b> 只 · 行情覆盖 ${ETFD.quoted ?? "—"} 只 · 更新于 ${escT(ETFD.generated_at || "—")}<br>
@@ -946,7 +1039,7 @@ function renderEtf(){
   if (inp) inp.addEventListener("input", () => {
     const q = inp.value.trim();
     const hits = q ? rows.filter(r => r.n.includes(q) || r.c.includes(q)).slice(0, 100) : byAmt;
-    $("#etflist").innerHTML = `<h2 class="sec">${q ? `搜索结果 ${hits.length} 只` : "成交额榜 Top 20"}</h2>` +
+    $("#etflist").innerHTML = `<h2 class="sec">${q ? `搜索结果 ${hits.length} 只` : "成交额榜 Top 10"}</h2>` +
       (hits.length ? hits.map((r, i) => etfCard(r, i)).join("") : '<p class="muted">没有匹配的 ETF。</p>');
     drawEtfSparks(hits);
   });
@@ -1014,7 +1107,7 @@ function doSearch(){
     .filter(e => e.n.includes(q) || e.c.includes(q)).slice(0, 60);
   $("#sres").innerHTML = hits.length
     ? `<p class="muted">找到 ${hits.length} 只（最多显示 60）</p>` + hits.map(e => entryCard(e)).join("")
-    : '<p class="muted">没有匹配的股票（范围：主板非 ST + 非主板专区（创业板/科创板/ST））。</p>';
+    : '<p class="muted">没有匹配的股票（范围：主板非 ST + 非主板（创业板/科创板/ST））。</p>';
 }
 $("#q").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(doSearch, 120); });
 
@@ -1287,8 +1380,9 @@ function saveSubKeys(){ try { localStorage.setItem("dw_subinds_v1", JSON.stringi
 function renderSubControls(){
   const el = $("#subctl");
   if (!el || !curData || !curData.k) return;
+  if (curKind === "stock" && typeof KP !== "undefined" && KP.mode === "minute") { renderTfSubControls(); return; }
   if (!SUBENABLED) {
-    el.innerHTML = '<div class="muted" style="margin:8px 0 4px">副图指标仅日线周期可用（切回「日」显示）</div>';
+    el.innerHTML = '<div class="muted" style="margin:8px 0 4px">副图指标仅日线 / 分时周期可用（切回「日」或「分时」显示）</div>';
     const bx = $("#subs");
     if (bx) bx.innerHTML = "";
     SUBS.blocks = [];
@@ -1381,6 +1475,157 @@ function drawSub(b, sel){
     const parts = cfg.lines.map(([f, col, lb]) => `<span style="color:${col}">${lb} ${fv((b.data[f] || [])[sel])}</span>`);
     if (cfg.bars) parts.push(`<span style="color:#8b96a5">柱 ${fv((b.data[cfg.bars] || [])[sel])}</span>`);
     b.info.innerHTML = `<b>${cfg.label}</b> · ${k.d[sel]} · ` + parts.join(" · ");
+  }
+}
+
+/* ---------- 分时副图指标（自选，最多 4 框，与分时图共享十字线） ----------
+   用户 2026-12-09：分时图下方也要有指标可选，口径与 K 线副图一致、
+   最多 4 个。序列由当日分钟收盘在前端现算：MACD（EMA 12/26/9，
+   柱 = DIF−DEA，与日线 pandas-ta 口径一致）、RSI(14)（Wilder 平滑）、
+   KDJ(9,3,3)（分钟线无逐分钟高低，RSV 以分钟收盘的 9 期滚动最高/
+   最低近似，控件处如实标注）。均价线与成交量柱已在分时主图内。
+   选择记 localStorage（dw_tfsub_v1），与日线副图各自独立。 */
+const TFSUBCFG = {
+  macd: {label: "MACD", lines: [["dif", "#f0b90b", "DIF"], ["dea", "#4f8ff7", "DEA"]], bars: "hist"},
+  kdj: {label: "KDJ（近似）", lines: [["k", "#f0b90b", "K"], ["d", "#4f8ff7", "D"], ["j", "#c586ff", "J"]]},
+  rsi: {label: "RSI(14)", lines: [["rsi14", "#c586ff", "RSI"]], guides: [30, 50, 70]},
+};
+let TFSEL = -1;
+function _emaS(a, n){
+  const out = new Array(a.length).fill(null), k = 2 / (n + 1);
+  let e = null;
+  for (let i = 0; i < a.length; i++){ e = e == null ? a[i] : a[i] * k + e * (1 - k); out[i] = e; }
+  return out;
+}
+function tfIndSeries(m){
+  if (m._ind) return m._ind;
+  const c = m.c, n = c.length;
+  const e12 = _emaS(c, 12), e26 = _emaS(c, 26);
+  const dif = c.map((_, i) => e12[i] - e26[i]);
+  const dea = _emaS(dif, 9);
+  const hist = dif.map((v, i) => v - dea[i]);
+  const rsi = new Array(n).fill(null);
+  let gu = 0, gd = 0;
+  for (let i = 1; i < n; i++){
+    const d = c[i] - c[i - 1], u = Math.max(d, 0), w = Math.max(-d, 0);
+    if (i <= 14) { gu += u / 14; gd += w / 14; if (i === 14) rsi[i] = gd === 0 ? 100 : 100 - 100 / (1 + gu / gd); }
+    else { gu = (gu * 13 + u) / 14; gd = (gd * 13 + w) / 14; rsi[i] = gd === 0 ? 100 : 100 - 100 / (1 + gu / gd); }
+  }
+  const kk = new Array(n).fill(null), dd = new Array(n).fill(null), jj = new Array(n).fill(null);
+  let pk = 50, pd = 50;
+  for (let i = 0; i < n; i++){
+    const lo = Math.min(...c.slice(Math.max(0, i - 8), i + 1));
+    const hi = Math.max(...c.slice(Math.max(0, i - 8), i + 1));
+    const rsv = hi === lo ? 50 : (c[i] - lo) / (hi - lo) * 100;
+    pk = (2 * pk + rsv) / 3; pd = (2 * pd + pk) / 3;
+    kk[i] = pk; dd[i] = pd; jj[i] = 3 * pk - 2 * pd;
+  }
+  m._ind = {macd: {dif, dea, hist}, kdj: {k: kk, d: dd, j: jj}, rsi: {rsi14: rsi}};
+  return m._ind;
+}
+function loadTfSubKeys(){
+  try {
+    const v = JSON.parse(localStorage.getItem("dw_tfsub_v1") || "null");
+    if (Array.isArray(v)) { const f = v.filter(k => TFSUBCFG[k]); if (f.length) return f.slice(0, 4); }
+  } catch (e) { /* localStorage 不可用时用默认 */ }
+  return ["macd"];
+}
+let TFSUBS = {keys: loadTfSubKeys(), blocks: []};
+function saveTfSubKeys(){ try { localStorage.setItem("dw_tfsub_v1", JSON.stringify(TFSUBS.keys)); } catch (e) {} }
+function renderTfSubControls(){
+  const el = $("#subctl");
+  if (!el) return;
+  const bx = $("#subs");
+  if (!TF.data || !TF.data.minute) {
+    el.innerHTML = '<div class="muted" style="margin:8px 0 4px">分时副图指标：分时数据加载后可叠加（MACD / KDJ / RSI，最多 4 个）</div>';
+    if (bx) bx.innerHTML = "";
+    TFSUBS.blocks = [];
+    return;
+  }
+  el.innerHTML = `<div class="muted" style="margin:8px 0 4px">分时副图指标（点选开关，最多 4 个；KDJ 以分钟收盘滚动高低近似）</div>` +
+    Object.keys(TFSUBCFG).map(key => {
+      const on = TFSUBS.keys.includes(key);
+      return `<span class="pill" style="cursor:pointer;${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="toggleTfSub('${key}')">${TFSUBCFG[key].label}</span>`;
+    }).join("");
+  renderTfSubs(TFSEL >= 0 ? TFSEL : TF.data.minute.c.length - 1);
+}
+function toggleTfSub(key){
+  const i = TFSUBS.keys.indexOf(key);
+  if (i >= 0) TFSUBS.keys.splice(i, 1);
+  else {
+    if (TFSUBS.keys.length >= 4) {
+      const h = $("#subhint");
+      if (h) { h.textContent = "分时副图最多同时开 4 个，先点掉一个已开的再选新的。"; setTimeout(() => { if (h) h.textContent = ""; }, 2600); }
+      return;
+    }
+    TFSUBS.keys.push(key);
+  }
+  saveTfSubKeys(); renderTfSubControls();
+}
+function renderTfSubs(sel){
+  const box = $("#subs");
+  if (!box || !TF.data || !TF.data.minute) return;
+  const ind = tfIndSeries(TF.data.minute);
+  box.innerHTML = TFSUBS.keys.map(key =>
+    `<div style="margin-top:8px"><div class="muted" id="tfsubinfo-${key}" style="margin-bottom:2px"></div><canvas class="chart" id="tfsubcv-${key}" style="height:64px"></canvas></div>`).join("");
+  TFSUBS.blocks = TFSUBS.keys.map(key => ({key, cv: $("#tfsubcv-" + key), info: $("#tfsubinfo-" + key), data: ind[key]}));
+  syncTfSubs(sel);
+}
+function syncTfSubs(sel){
+  if (!TFSUBS.blocks.length || !TF.data || !TF.data.minute) return;
+  TFSEL = sel;
+  TFSUBS.blocks.forEach(b => drawTfSub(b, sel));
+}
+function drawTfSub(b, sel){
+  const cv = b.cv; if (!cv) return;
+  const m = TF.data.minute, cfg = TFSUBCFG[b.key], n = m.c.length;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 64;
+  cv.width = W * dpr; cv.height = H * dpr; cv.style.height = H + "px";
+  const g = cv.getContext("2d"); g.scale(dpr, dpr);
+  const X = i => n > 1 ? i / (n - 1) * (W - KPR - 4) + 2 : (W - KPR) / 2;
+  if (!b.data) { if (b.info) b.info.innerHTML = `<b>${cfg.label}</b> · <span class="muted">序列缺失</span>`; return; }
+  let mn = 1e18, mx = -1e18;
+  const eat = a => (a || []).forEach(v => { if (v != null) { mn = Math.min(mn, v); mx = Math.max(mx, v); } });
+  cfg.lines.forEach(([f]) => eat(b.data[f]));
+  if (cfg.bars) eat(b.data[cfg.bars]);
+  (cfg.guides || []).forEach(v => { mn = Math.min(mn, v); mx = Math.max(mx, v); });
+  if (!(mx > mn)) { mx = mn + 1; }
+  const pad = (mx - mn) * 0.08; mx += pad; mn -= pad;
+  const Y = v => 4 + (mx - v) / (mx - mn) * (H - 10);
+  g.font = "9px sans-serif";
+  (cfg.guides || []).forEach(v => {
+    g.strokeStyle = "#2a3342"; g.setLineDash([3, 3]);
+    g.beginPath(); g.moveTo(0, Y(v)); g.lineTo(W - KPR, Y(v)); g.stroke(); g.setLineDash([]);
+    g.fillStyle = "#8b96a5"; g.fillText(String(v), W - KPR + 4, Y(v) + 3);
+  });
+  if (cfg.bars) {
+    const a = b.data[cfg.bars] || [], bw2 = Math.max(1, (W - KPR) / n * .62);
+    for (let i = 0; i < n; i++){
+      if (a[i] == null) continue;
+      g.fillStyle = a[i] >= 0 ? "rgba(239,83,80,.75)" : "rgba(38,166,154,.75)";
+      const y0 = Y(0), y1 = Y(a[i]);
+      g.fillRect(X(i) - bw2 / 2, Math.min(y0, y1), bw2, Math.max(1, Math.abs(y1 - y0)));
+    }
+  }
+  cfg.lines.forEach(([f, col]) => {
+    const a = b.data[f] || [];
+    g.beginPath(); g.strokeStyle = col; g.lineWidth = 1;
+    let st = false;
+    for (let i = 0; i < n; i++){
+      if (a[i] == null) continue;
+      st ? g.lineTo(X(i), Y(a[i])) : g.moveTo(X(i), Y(a[i])); st = true;
+    }
+    g.stroke();
+  });
+  if (sel != null && sel >= 0 && sel < n){
+    g.strokeStyle = "rgba(230,234,240,.28)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(X(sel), 0); g.lineTo(X(sel), H); g.stroke();
+  }
+  if (b.info) {
+    const fv = v => v == null ? "—" : fmt(v, Math.abs(v) >= 100 ? 1 : 2);
+    const parts = cfg.lines.map(([f, col, lb]) => `<span style="color:${col}">${lb} ${fv((b.data[f] || [])[sel])}</span>`);
+    if (cfg.bars) parts.push(`<span style="color:#8b96a5">柱 ${fv((b.data[cfg.bars] || [])[sel])}</span>`);
+    b.info.innerHTML = `<b>${cfg.label}</b> · ${m.t[sel] || ""} · ` + parts.join(" · ");
   }
 }
 
@@ -1701,9 +1946,9 @@ function renderKChart(){
       ? "手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收；滚轮 / 双指 / ＋－缩放、◀ ▶ 平移、复位回全程，右侧筹码峰固定并排、按当前可见区间实时重算。"
       : "周/月/年线由日线在前端聚合；缩放/平移同日线，右侧筹码峰按当前可见区间的日线数据实时重算。副图指标仅日线周期可用。";
   } else if (KP.mode === "minute") {
-    if (TF.missing) { if (info) info.innerHTML = "该股不在分时覆盖范围（主板综合 Top 100 ∪ 成交额 Top 50 / 非主板专区综合 Top 50 ∪ 专区成交额 Top 50）。"; }
+    if (TF.missing) { if (info) info.innerHTML = "该股不在分时覆盖范围（主板综合 Top 100 ∪ 成交额 Top 50 / 非主板综合 Top 50 ∪ 专区成交额 Top 50）。"; }
     else if (!TF.data) { if (info) info.innerHTML = "分时数据加载中…"; }
-    else if (TF.data.minute) setupTfLine(cv, TF.data.minute, info);
+    else if (TF.data.minute) setupTfLine(cv, TF.data.minute, info, i => syncTfSubs(i));
     else if (info) info.innerHTML = "分时数据缺失。";
     if (note) note.textContent = `分时 = 当日分钟线（腾讯 ifzq minute/query）+ 均价线（金线，当日累计成交额 ÷ 累计成交量${TF.data && TF.data.minute && !Array.isArray(TF.data.minute.a) ? "；本份数据无累计额字段，均价以每分钟价 × 量累计近似" : ""}）+ 成交量柱；随盘中快照约 1 分钟更新，数据时间 ${TF.data && TF.data.generated_at ? TF.data.generated_at : "—"}。筹码峰为日线口径，分时/分钟周期不显示。`;
   } else if (KP.mode === "d5") {
@@ -1812,7 +2057,7 @@ function drawTfLine(cv, m, sel){
     g.fillStyle = "#e6eaf0"; g.fillText(dt, dx + 3, H - 3);
   }
 }
-function setupTfLine(cv, m, infoEl){
+function setupTfLine(cv, m, infoEl, onSel){
   const info = infoEl || $("#tfinfo");
   const show = i => {
     if (!info) return;
@@ -1821,7 +2066,7 @@ function setupTfLine(cv, m, infoEl){
     info.innerHTML = `<b>${m.t[i]}</b> 价 <b class="${cls(chg)}">${fmt(m.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
       `<span class="muted">量 ${volTxt(m.v[i])} · 均价 ${fmt(av[i])} · 昨收 ${fmt(m.prev)}</span>`;
   };
-  const upd = i => { drawTfLine(cv, m, i); show(i); };
+  const upd = i => { drawTfLine(cv, m, i); show(i); if (onSel) onSel(i); };
   show(m.c.length - 1);
   drawTfLine(cv, m, -1);
   let scrub = false;
@@ -2096,7 +2341,7 @@ function chanpHtml(s){
     ${cp.available ? `<div class="muted" style="margin-bottom:6px;line-height:1.6">${cp.latest_summary || ""}</div>
     ${cp.divergence && cp.divergence.flag ? `<div style="color:var(--gold);font-size:12px;margin-bottom:6px">${cp.divergence.text}</div>` : ""}
     ${lvTxt("日线", cp.levels && cp.levels.day)}${lvTxt("30分钟", cp.levels && cp.levels.m30)}
-    <div class="muted" style="margin-top:4px">独立证据段，不计入综合评分（全量计算，主板与非主板专区每只都有）</div>`
+    <div class="muted" style="margin-top:4px">独立证据段，不计入综合评分（全量计算，主板与非主板每只都有）</div>`
     : `<div class="muted">${cp.note || "精算数据缺失"}</div>`}</div>`;
 }
 function gannHtml(s){
@@ -2586,7 +2831,7 @@ function renderStrat(){
     <div class="t" style="line-height:1.6;margin:4px 0">${escT(s.plain)}</div>
     <div class="kv"><span class="k">今日命中</span><span class="val" style="font-weight:700">${s.hits} 只</span></div>
     <div class="kv"><span class="k">历史胜率（样本股中位）</span><span class="val">${s.win5_med == null ? "胜率统计中（样本不足）" : `5日 ${fmt(s.win5_med, 1)}% · 20日 ${fmt(s.win20_med, 1)}%（样本 ${s.sample_stocks} 只）`}</span></div>
-    ${s.hits ? `<details class="chgbox" style="margin-top:6px"><summary>命中名单（前 20 只，按综合分）</summary><div style="margin-top:6px">${(s.codes || []).slice(0, 20).map(cd => byPlain[cd]).filter(Boolean).map(e => entryCard(e)).join("") || '<div class="muted">名单数据未就绪</div>'}</div></details>` : '<div class="muted" style="margin-top:4px">今日无命中（0 只）</div>'}
+    ${s.hits ? `<details class="chgbox" style="margin-top:6px"><summary>命中名单（前 10 只，按综合分）</summary><div style="margin-top:6px">${(s.codes || []).slice(0, 10).map(cd => byPlain[cd]).filter(Boolean).map(e => entryCard(e)).join("") || '<div class="muted">名单数据未就绪</div>'}</div></details>` : '<div class="muted" style="margin-top:4px">今日无命中（0 只）</div>'}
   </div>`;
   $("#v-strat").innerHTML = `<h2 class="sec">策略库 · 六十五式战法</h2>
     <div class="box"><h3>${escT(cc.title || "多维共振综合评分")}</h3>
@@ -2602,6 +2847,7 @@ function switchView(v){
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
   window.scrollTo(0, 0);
   if (v === "intra") loadIntra(false);
+  if (v === "zone") renderZone();
   if (v === "etf") loadEtf(false);
   if (v === "lhb") loadLhb(false);
   if (v === "strat") loadStrat();
@@ -2617,7 +2863,7 @@ async function loadMainIndex(first){
   const d = await r.json();
   D = d;
   bySym = {}; byPlain = {};
-  D.search.forEach(e => { bySym[e.s] = e; byPlain[e.c] = e; });
+  D.search.forEach(e => { bySym[e.s] = e; byPlain[e.c] = e; regName(e); });
   $("#total_n").textContent = D.stats.ok;
   $("#idxrow").innerHTML = D.indices.map(ix =>
     `<div class="idx" style="cursor:pointer" onclick="openIndexDetail('${ix.code}')" title="点开看指数详情" data-lq="${ix.code}"><div class="nm">${ix.name}</div>
@@ -2631,7 +2877,6 @@ async function loadMainIndex(first){
   if (first) {
     loadMarket();
     loadIndices();
-    loadSecSig();
     loadCats();
     loadBoards();
     loadLhbHome();
@@ -2641,13 +2886,13 @@ async function loadMainIndex(first){
     switchView("home");
   }
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法六十五式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板专区综合 Top 50 ∪ 专区成交额 Top 50）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金/筹码等个股概念如实标不适用）/ 分类榜单独立页签 / 盘中各榜 Top 20 / ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 20 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 板块买卖点信号（双指标状态机 + 系统回测有效性面板，有效性不足会如实警示）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（六十五式白话卡 + 综合分构成公示）· 非主板专区：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，专区索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 3 秒刷新（失败回落快照，收盘后为收盘价）· ROUND7 新增：个股参考数据区（限售解禁含大额解禁风险提示/股东增减持/机构调研/盈利预测（标注机构预测非公司承诺）/融资融券/公司回购/股权质押/所属概念，均标来源、缺失标暂无数据，与基本面同区）+ 总览参考数据区（融资余额走势（交易所官方，沪深京合计）/连板梯队（首封/末封/炸板/封单额/换手/近N日涨停统计，涨停原因来自 zzshare 盘后归因、取不到标缺失）/到期分格（解禁与业绩预告披露按今日/明日/3天内/本周内分格）/概念板块榜（与行业口径并列不混）/机构调研热度/解禁日历/高质押榜/个股热度榜（东财人气榜）/金十宏观历史最近公布；券商金股无免费稳定源，未接入并如实标注；增减持为东财董监高口径（重要股东口径免费源未找到，页面已标注））· 侦察整合轮新增：个股股东户数/筹码集中度（详情页 + 户数骤降/骤增榜，集中度标签为本站按环比划分）/ 北向季度持股（官方季度口径，2024-08 起仅季度披露，详情页 + 增仓/新进榜，不用日频估算）/ 连板生态细口径（分层晋级率/昨日涨停红盘率/断板反馈/炸板率 5 日/空间板分位/梯队断层，与梯队同源同页）/ 行业轮动评分 + 风格温度计（总览，评分方法在板块内公示）/ 战法库扩至六十五式（每式白话卡，胜率为历史样本统计不代表未来）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法六十五式/资金综合评分 + 情绪/外围/板块决策（板块与强势股均可点开看数据）/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板综合 Top 50 ∪ 专区成交额 Top 50）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线；分时图下方同样可叠加 MACD/KDJ/RSI 副图，最多 4 个）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金/筹码等个股概念如实标不适用）/ 分类榜单独立页签（每类 Top 10，分组平铺选择）/ 盘中资金情绪精简版（指数/宽度/涨跌停/板块资金/封单榜 Top 10/成交额 Top 10）/ ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 10 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（六十五式白话卡 + 综合分构成公示）· 非主板（底部导航最后一栏，独立页签）：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析与同套榜单，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 3 秒刷新（失败回落快照，收盘后为收盘价）· ROUND7 新增：个股参考数据区（限售解禁含大额解禁风险提示/股东增减持/机构调研/盈利预测（标注机构预测非公司承诺）/融资融券/公司回购/股权质押/所属概念，均标来源、缺失标暂无数据，与基本面同区）+ 总览参考数据区（融资余额走势（交易所官方，沪深京合计）/连板梯队（首封/末封/炸板/封单额/换手/近N日涨停统计，涨停原因来自 zzshare 盘后归因、取不到标缺失）/到期分格（解禁与业绩预告披露按今日/明日/3天内/本周内分格）/概念板块榜（与行业口径并列不混）/机构调研热度/解禁日历/高质押榜/个股热度榜（东财人气榜）/金十宏观历史最近公布；券商金股无免费稳定源，未接入并如实标注；增减持为东财董监高口径（重要股东口径免费源未找到，页面已标注））· 侦察整合轮新增：个股股东户数/筹码集中度（详情页 + 户数骤降/骤增榜，集中度标签为本站按环比划分）/ 北向季度持股（官方季度口径，2024-08 起仅季度披露，详情页 + 增仓/新进榜，不用日频估算）/ 连板生态细口径（分层晋级率/昨日涨停红盘率/断板反馈/炸板率 5 日/空间板分位/梯队断层，与梯队同源同页）/ 行业轮动评分 + 风格温度计（总览，评分方法在板块内公示）/ 战法库扩至六十五式（每式白话卡，胜率为历史样本统计不代表未来）· 仅供研究，不构成投资建议`;
 }
 
 /* ---------- 全站一键刷新（侧边悬浮按钮）：重拉最新已发布数据 ----------
    覆盖全部数据区块：主板榜单/搜索（index）、情绪外围与资金（market）、
-   指数诊断（indices）、板块信号（sector_signals）、分类榜（categories）、
-   单项榜（boards）、龙虎榜（lhb 首页区块 + 整版页）、非主板专区
+   指数诊断（indices）、分类榜（categories）、
+   单项榜（boards）、龙虎榜（lhb 首页区块 + 整版页）、非主板（xindex）
    （xindex）、盘中快照（intraday + xintraday，含封单榜/新闻流/行业
    资金）、ETF 专栏（etf + 打开中的 ETF 详情）、策略库（strategies）、
    打开中的个股详情（data/data/x + tf 分时）。沿用各区块既有 loader 与
@@ -2674,15 +2919,16 @@ async function refreshAll(){
   try {
     await loadMainIndex(false);
     await Promise.allSettled([
-      loadMarket(), loadIndices(), loadSecSig(), loadCats(), loadBoards(),
+      loadMarket(), loadIndices(), loadCats(), loadBoards(),
       loadLhbHome(), loadRef(), loadRotation(), loadExpansion(), loadEtf(true), loadLhb(true),
-      loadIntra(true),
+      loadIntra(true), loadXIntra(),
     ]);
     stratLoaded = false;
     await loadStrat();
     if (curViewName() === "detail") {
       if (curKind === "etf" && etfCur) await openEtfDetail(etfCur);
       else if (curKind === "index" && IDXCUR) await openIndexDetail(IDXCUR);
+      else if (curKind === "sector" && SECCUR) renderSectorDetail();
       else if (cur) await openDetail(cur);
     }
     renderHome();

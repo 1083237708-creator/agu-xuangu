@@ -141,6 +141,7 @@ def sector_decisions(top_n: int = 8, with_top3: bool = True) -> dict:
         out.append({
             "industry": r["industry"], "rating": rating, "score": score,
             "net_yi": r["net_yi"], "chg": r["chg"],
+            "amount_yi": r["amount_yi"],
             "up": r["up"], "down": r["down"], "up_ratio": round(up_ratio * 100, 1),
             "limit_up": zt_n,
             "leader": {"name": r["leader"], "chg": r["leader_chg"],
@@ -155,6 +156,12 @@ def sector_decisions(top_n: int = 8, with_top3: bool = True) -> dict:
     if with_top3:
         for s in top:
             s["top3"] = _sector_top3(s["leader"], zt_members.get(s["industry"], []))
+            # 板块详情页：该板块涨停成员全名单（连板数→封单额排序，上限 12）
+            s["members"] = [
+                {"code": r["code"], "name": r["name"], "chg": r["chg"],
+                 "lbc": r["lbc"], "fund_yi": round((r["fund"] or 0) / 1e8, 2)}
+                for r in sorted(zt_members.get(s["industry"], []),
+                                key=lambda x: (-x["lbc"], -x["fund"]))[:12]]
     return {"sectors": top, "all_count": len(out),
             "generated_at": datetime.now(_TZ).strftime("%Y-%m-%d %H:%M"),
             "source": "同花顺行业汇总（AKShare）+ 东财push2ex涨停池（板块涨停数/强势股）"}
