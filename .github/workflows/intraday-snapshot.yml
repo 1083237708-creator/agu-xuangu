@@ -66,18 +66,37 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          run_id=""; best_ts=""
+          # A successful run does NOT guarantee a live github-pages artifact
+          # (artifacts expire). Feeding download-artifact a run whose
+          # artifact is gone fails the whole job ("Artifact not found for
+          # name: github-pages") -- that is what killed every snapshot
+          # stream on 2026-12-07/08. So: collect recent successful runs of
+          # all site-publishing workflows, newest first, and take the first
+          # one VERIFIED via the API to still hold a non-expired
+          # github-pages artifact. If none does, run_id stays empty: every
+          # later step is gated on it, so this run skips deployment and
+          # exits successfully (skipped-no-artifact) until the next
+          # successful publish re-seeds the artifact.
+          tmp=$(mktemp)
           for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml intraday-snapshot-c.yml intraday-snapshot-d.yml intraday-snapshot-e.yml intraday-snapshot-f.yml lhb-evening.yml; do
-            out=$(gh api "repos/${{ github.repository }}/actions/workflows/$wf/runs?status=success&per_page=3" --jq '.workflow_runs[0] | if . then "\(.created_at) \(.id)" else empty end' || true)
-            [ -z "$out" ] && continue
-            ts=${out% *}; id=${out#* }
-            if [ -z "$best_ts" ] || [ "$ts" \> "$best_ts" ]; then best_ts=$ts; run_id=$id; fi
+            gh api "repos/${{ github.repository }}/actions/workflows/$wf/runs?status=success&per_page=3" --jq '.workflow_runs[] | "\(.created_at) \(.id)"' >> "$tmp" || true
           done
+          run_id=""; best_ts=""; checked=0
+          while read -r ts id; do
+            [ -z "$id" ] && continue
+            checked=$((checked+1))
+            [ "$checked" -gt 12 ] && break
+            n=$(gh api "repos/${{ github.repository }}/actions/runs/$id/artifacts" --jq '[.artifacts[] | select(.name=="github-pages" and .expired==false)] | length' || echo 0)
+            case "$n" in ''|*[!0-9]*) n=0 ;; esac
+            if [ "$n" -ge 1 ]; then run_id=$id; best_ts=$ts; break; fi
+            echo "candidate run $id (created $ts): no live github-pages artifact, trying older"
+          done < <(sort -r "$tmp")
+          rm -f "$tmp"
           echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
           if [ -z "$run_id" ]; then
-            echo "::notice::no successful site run yet; skip deployment"
+            echo "::notice::skipped-no-artifact: no successful run with a live github-pages artifact; skip deployment, exit success"
           else
-            echo "base run: $run_id (created $best_ts)"
+            echo "base run: $run_id (created $best_ts, github-pages artifact verified live)"
           fi
 
       - name: Download last published full site (base)
