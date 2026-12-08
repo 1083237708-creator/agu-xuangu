@@ -131,57 +131,76 @@
   .perpop .pill{margin:2px}
 </style>
 <style>
-  /* iOS v2 装饰层（2026-12-09）：只改表现层——令牌/玻璃铬层/圆角/动效，骨架与数据不动 */
+  /* 专业盘面改版（2026-12-09）：深色终端风，只改表现层——令牌/层级/密度/读数舒适度。
+     配色与 JS/canvas 既有盘面色（红 #ef5350 / 绿 #26a69a / 金 #f0b90b）统一，不跟随系统浅色。 */
   :root{
-    --bg:#F2F2F7; --card:#FFFFFF; --card2:#F9F9FB; --line:rgba(60,60,67,.14);
-    --txt:#1C1C1E; --sub:rgba(60,60,67,.62); --up:#E8323A; --down:#1F9D55;
-    --gold:#007AFF; --blue:#007AFF; --sep:rgba(60,60,67,.14);
-    --glass:rgba(255,255,255,.68); --glass-hi:inset 0 1px 0 rgba(255,255,255,.5);
-    --accent-soft:rgba(0,122,255,.14);
-    --ease-spring:cubic-bezier(.32,.72,.24,1); --ease-out:cubic-bezier(.22,1,.36,1);
+    color-scheme:dark;
+    --bg:#0a0d12; --card:#131922; --card2:#1a2230; --line:#232c3c;
+    --txt:#e9edf3; --sub:#96a3b5; --up:#ef5350; --down:#26a69a;
+    --gold:#f0b90b; --blue:#4f8ff7; --sep:#202938;
+    --accent-soft:rgba(240,185,11,.13);
+    --ease-out:cubic-bezier(.22,1,.36,1);
   }
-  @media (prefers-color-scheme:dark){
-    :root{
-      --bg:#000000; --card:#1C1C1E; --card2:#2C2C2E; --line:rgba(84,84,88,.5);
-      --txt:#FFFFFF; --sub:rgba(235,235,245,.62); --up:#FF453A; --down:#32D74B;
-      --gold:#0A84FF; --blue:#0A84FF; --sep:rgba(84,84,88,.5);
-      --glass:rgba(28,28,30,.62); --glass-hi:inset 0 1px 0 rgba(255,255,255,.12);
-      --accent-soft:rgba(10,132,255,.22);
-    }
-  }
-  body{font-family:-apple-system,"SF Pro Text","PingFang SC",system-ui,sans-serif}
-  .price .p,.idx .pr,.score .v,.cell .v,.bigscore .n{font-variant-numeric:tabular-nums}
-  header{background:var(--glass); -webkit-backdrop-filter:blur(20px) saturate(180%);
-    backdrop-filter:blur(20px) saturate(180%); border-bottom:1px solid var(--sep);
-    box-shadow:var(--glass-hi)}
-  nav{background:var(--glass); -webkit-backdrop-filter:blur(20px) saturate(180%);
-    backdrop-filter:blur(20px) saturate(180%); border-top:1px solid var(--sep);
-    box-shadow:var(--glass-hi)}
-  nav button{margin:5px 4px; padding:4px 0 3px; border-radius:999px;
-    transition:background-color .26s var(--ease-spring),color .18s}
-  nav button.on{background:var(--accent-soft)}
-  #refreshBtn{background:var(--glass); -webkit-backdrop-filter:blur(20px) saturate(180%);
-    backdrop-filter:blur(20px) saturate(180%); border-color:var(--sep);
-    box-shadow:var(--glass-hi),0 8px 28px rgba(0,0,0,.12); transition:transform .12s var(--ease-out)}
+  body{font-family:-apple-system,"SF Pro Text","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    font-size:14px; line-height:1.5; background:var(--bg)}
+  /* 数字一律等宽对齐，读数不跳动 */
+  .price .p,.idx .pr,.score .v,.cell .v,.bigscore .n,.chg,.kv .val,table.mini td,
+  .rank,.idx .nm{font-variant-numeric:tabular-nums}
+  /* 顶栏：实色深底 + 发丝线，不用玻璃 */
+  header{background:rgba(10,13,18,.97); border-bottom:1px solid var(--line);
+    padding:9px 10px 7px}
+  .idx{background:var(--card); border-color:var(--line); border-radius:10px; padding:6px 10px}
+  .idx .pr{font-size:16px}
+  /* 底部导航：深色实底，选中态金字 + 顶部金色短杠 */
+  nav{background:rgba(13,17,24,.98); border-top:1px solid var(--line)}
+  nav button{position:relative; padding:10px 0 8px; font-size:12.5px; color:var(--sub)}
+  nav button.on{color:var(--gold); font-weight:700; background:none}
+  nav button.on::before{content:""; position:absolute; top:0; left:50%;
+    transform:translateX(-50%); width:22px; height:2.5px; border-radius:2px; background:var(--gold)}
+  /* 右侧刷新坞：深色实底金字 */
+  #refreshBtn{background:rgba(19,25,34,.94); border-color:#39445a; color:var(--gold);
+    box-shadow:0 2px 10px rgba(0,0,0,.45)}
   #refreshBtn:active{transform:scale(.96)}
-  #refreshNote{background:var(--card); border-color:var(--line)}
-  .card,.box{border-radius:20px}
-  .idx,.cell,.xtabs button{border-radius:12px}
-  .card,.idx,.cell{transition:transform .12s var(--ease-out),background-color .18s}
-  .card:active{transform:scale(.98)}
-  .kv,.th-item,.ref-item,table.mini td,table.mini th{border-bottom-color:var(--sep)}
-  .th-item .t,.ref-item a{color:var(--txt); opacity:.88}
-  .bar{background:rgba(120,120,128,.18); border-radius:999px}
-  .tag{background:var(--accent-soft)}
-  .seattag{color:#fff}
-  .view.on{animation:viewIn .24s var(--ease-spring)}
-  @keyframes viewIn{from{opacity:0; transform:translateY(6px)} to{opacity:1; transform:none}}
-  @media (prefers-reduced-transparency:reduce){
-    header,nav,#refreshBtn{background:var(--card); -webkit-backdrop-filter:none; backdrop-filter:none}
-  }
+  #refreshNote{background:rgba(19,25,34,.88); border-color:#39445a; color:var(--sub)}
+  /* 卡片与盒子：12px 圆角、内边距略增，层级靠底色差而非阴影 */
+  .card,.box{border-radius:12px; border-color:var(--line)}
+  .card{padding:11px 12px; margin-bottom:7px}
+  .box{padding:13px 13px 11px; margin-bottom:9px}
+  .box h3{font-size:14.5px; letter-spacing:.2px}
+  .cell,.xtabs button{border-radius:10px}
+  .card:active{background:var(--card2)}
+  /* 分区标题：左侧金色竖条 + 字距，段落间距拉开 */
+  h2.sec{font-size:15.5px; font-weight:700; margin:18px 2px 9px; padding-left:9px;
+    border-left:3px solid var(--gold); line-height:1.25; letter-spacing:.3px}
+  /* 榜单行：名次弱化、分数与价格突出 */
+  .rank{color:#5f6d80; font-size:12.5px}
+  .score .v{font-size:20px; color:var(--gold)}
+  .price .p{font-size:16.5px}
+  .nm{letter-spacing:.2px}
+  /* 分隔线统一为实发丝线，去掉虚线噪点 */
+  .kv,.th-item,.ref-item,table.mini td,table.mini th{border-bottom:1px solid var(--sep)}
+  .kv{padding:4.5px 0}
+  .th-item .t,.ref-item a{color:#c9d2dd}
+  /* 迷你表：表头弱化加粗、隔行微底色，横向读数更稳 */
+  table.mini th{color:var(--sub); font-weight:600; padding:5px 4px}
+  table.mini td{padding:5px 4px}
+  table.mini tr:nth-child(even) td{background:rgba(255,255,255,.018)}
+  /* 标签与药丸：金调淡底，降噪 */
+  .tag{background:var(--accent-soft); color:var(--gold)}
+  .seattag{background:var(--gold); color:#0b0e13}
+  .pill{background:var(--card2); border-color:var(--line)}
+  .chipgrid a,.chips a{color:#e8c35a; background:var(--card); border-color:var(--line)}
+  .xtabs button.on{color:var(--gold); border-color:var(--gold)}
+  .bar{background:#232c3c; border-radius:999px}
+  .bigscore .n{color:var(--gold)}
+  .searchbox input{border-radius:10px; background:var(--card)}
+  .searchbox input:focus{border-color:var(--gold)}
+  details.chgbox summary{color:var(--gold)}
+  /* 视图切换只留一层极轻淡入 */
+  .view.on{animation:viewIn .18s var(--ease-out)}
+  @keyframes viewIn{from{opacity:0} to{opacity:1}}
   @media (prefers-reduced-motion:reduce){
-    .view.on{animation:none} .card,.idx,.cell,nav button,#refreshBtn{transition:none}
-    .card:active,#refreshBtn:active{transform:none}
+    .view.on{animation:none} #refreshBtn:active{transform:none}
   }
 </style>
 </head>
