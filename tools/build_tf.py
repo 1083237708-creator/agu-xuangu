@@ -5,7 +5,8 @@
 - 分时线：appstock/app/minute/query?code=<symbol>
   → data[symbol].data.data = ["HHMM 价格 累计量 累计额", ...]（267 点/日，
   含 09:30 集合竞价点），昨收取同响应 qt[symbol][4]。量为累计值，
-  本模块差分成每分钟量。
+  本模块差分成每分钟量；均价线 a = 累计额 / (累计量 × 100)（当日 VWAP，
+  供详情页分时图画均价线，单位异常时回落现价，见 _fetch_minute）。
 - 分钟 K 线：appstock/app/kline/mkline?param=<symbol>,m5,,320
   → data[symbol].m5 = [[YYYYMMDDHHmm, 开, 收, 高, 低, 量(手), {}, ...]]
   m5/m15/m30/m60 均实测可用；**不复权口径**（mkline 无前复权版本，
@@ -58,7 +59,7 @@ def _fetch_minute(symbol: str) -> dict | None:
         prev = float(qt[4]) if len(qt) > 4 and qt[4] else None
     except Exception:  # noqa: BLE001
         prev = None
-    t, c, v = [], [], []
+    t, c, v, a = [], [], [], []
     cum_prev = 0.0
     for row in rows:
         parts = str(row).split()
@@ -73,9 +74,22 @@ def _fetch_minute(symbol: str) -> dict | None:
         c.append(round(price, 2))
         v.append(int(max(cum - cum_prev, 0)))
         cum_prev = cum
+        # 均价线（当日 VWAP）：第 4 字段为累计成交额（元），累计量为手
+        # （1 手 = 100 股）→ 均价 = 累计额 / (累计量 × 100)。带 sanity
+        # 兜底：算出的均价与现价偏离过半（单位口径异常）时回落现价，
+        # 绝不画离谱的均价线。
+        avg = price
+        if len(parts) >= 4 and cum > 0:
+            try:
+                cand = float(parts[3]) / (cum * 100)
+                if 0.5 * price <= cand <= 2.0 * price:
+                    avg = cand
+            except Exception:  # noqa: BLE001
+                avg = price
+        a.append(round(avg, 3))
     if not t:
         return None
-    return {"t": t, "c": c, "v": v, "prev": prev}
+    return {"t": t, "c": c, "v": v, "a": a, "prev": prev}
 
 
 def _fetch_mkline(symbol: str, per: str) -> dict | None:

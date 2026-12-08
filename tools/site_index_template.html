@@ -806,31 +806,156 @@ function kInfoHtml(k, i){
   return `<b>${k.d[i]}</b> 开 <b>${fmt(k.o[i])}</b> 高 <b class="up">${fmt(k.h[i])}</b> 低 <b class="down">${fmt(k.l[i])}</b> 收 <b class="${cls(chg)}">${fmt(k.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
     `<span class="muted">量 ${volTxt(k.v[i])} · MA5 ${ma(k.ma5)} · MA20 ${ma(k.ma20)}</span>`;
 }
+/* ---------- K 线可见区间（缩放/平移，CHART 轮） ----------
+   KVIEW 指向当前 K 线图的区间控制器（renderKChart 据此渲染缩放/平移
+   按钮）。setupKline 内部维护可见区间 [va, vb]（全局下标）：滚轮缩放
+   （以光标处为中心）、双指捏合缩放、按钮缩放/平移、scrub 拖到可见区
+   边缘时区间跟随平移。区间一变就回调 opts.onView(va, vb)，详情页据此
+   让右侧筹码峰按当前可见区间实时重算（同花顺/东方财富式跟随）。 */
+let KVIEW = null;
+function sliceK(k, a, b){
+  const out = {};
+  ["d", "fd", "o", "h", "l", "c", "v", "ma5", "ma10", "ma20", "ma60"].forEach(f => {
+    if (Array.isArray(k[f])) out[f] = k[f].slice(a, b + 1);
+  });
+  return out;
+}
 function setupKline(cv, k, opts){
   opts = opts || {};
-  KCH = {cv: cv, k: k, sel: -1};
   const info = opts.info || $("#kinfo");
-  const upd = i => {
-    KCH.sel = i;
-    drawKline(cv, k, i);
-    if (info) info.innerHTML = kInfoHtml(k, i);
-    if (opts.onSel) opts.onSel(i);
+  const n = k.c.length;
+  const MINW = 10; /* 可见区间最少根数 */
+  let va = 0, vb = n - 1;      /* 可见区间（全局下标，含端点） */
+  let selG = n - 1;            /* 当前选中（全局下标） */
+  let vk = k;                  /* 当前可见切片（绘制与下标反算用） */
+  const fireView = () => { if (opts.onView) opts.onView(va, vb); };
+  const draw = selLocal => {
+    vk = (va === 0 && vb === n - 1) ? k : sliceK(k, va, vb);
+    KCH = {cv: cv, k: vk, sel: selLocal};
+    drawKline(cv, vk, selLocal);
   };
-  if (info) info.innerHTML = kInfoHtml(k, k.c.length - 1);
-  drawKline(cv, k, -1);
-  let scrub = false;
+  const upd = gi => {
+    selG = Math.max(va, Math.min(vb, gi));
+    draw(selG - va);
+    if (info) info.innerHTML = kInfoHtml(k, selG);
+    if (opts.onSel) opts.onSel(selG);
+  };
+  const zoomAt = (gi, f) => {
+    const len = vb - va + 1;
+    const nl = Math.max(MINW, Math.min(n, Math.round(len * f)));
+    if (nl === len) return;
+    const frac = len > 1 ? (gi - va) / (len - 1) : 0;
+    let na = Math.round(gi - frac * (nl - 1));
+    na = Math.max(0, Math.min(n - nl, na));
+    va = na; vb = na + nl - 1;
+    selG = Math.max(va, Math.min(vb, selG));
+    draw(selG - va);
+    if (info) info.innerHTML = kInfoHtml(k, selG);
+    if (opts.onSel) opts.onSel(selG);
+    fireView();
+  };
+  const shift = d => {
+    const len = vb - va + 1;
+    const na = Math.max(0, Math.min(n - len, va + d));
+    if (na === va) return;
+    va = na; vb = na + len - 1;
+    selG = Math.max(va, Math.min(vb, selG));
+    draw(selG - va);
+    if (info) info.innerHTML = kInfoHtml(k, selG);
+    if (opts.onSel) opts.onSel(selG);
+    fireView();
+  };
+  KVIEW = {
+    zoomIn: () => zoomAt(selG, 0.7),
+    zoomOut: () => zoomAt(selG, 1.45),
+    panL: () => shift(-Math.max(1, Math.round((vb - va + 1) * 0.25))),
+    panR: () => shift(Math.max(1, Math.round((vb - va + 1) * 0.25))),
+    reset: () => {
+      if (va === 0 && vb === n - 1) return;
+      va = 0; vb = n - 1; selG = n - 1;
+      draw(-1);
+      if (info) info.innerHTML = kInfoHtml(k, selG);
+      if (opts.onSel) opts.onSel(selG);
+      fireView();
+    },
+    state: () => ({a: va, b: vb, n})
+  };
+  cv._winState = KVIEW.state;
+  if (info) info.innerHTML = kInfoHtml(k, n - 1);
+  draw(-1);
+  let scrub = false, lastEdge = 0;
+  const ptrs = new Map();
+  let pinch = null;
   /* 手势仲裁交给 CSS touch-action: pan-y：纵向滑动浏览器接管滚页（pointercancel
      中止本次 scrub），横向滑动不触发滚动、pointermove 连续送达进入 scrub。 */
   cv.addEventListener("pointerdown", e => {
-    scrub = true;
+    ptrs.set(e.pointerId, e.clientX);
     try { cv.setPointerCapture(e.pointerId); } catch (err) { /* jsdom/老浏览器无此API，忽略 */ }
-    upd(kIndexAt(cv, k, e.clientX));
+    if (ptrs.size === 2) {
+      const xs = [...ptrs.values()];
+      pinch = {d: Math.abs(xs[0] - xs[1]) || 1, va, vb};
+      scrub = false;
+    } else {
+      scrub = true;
+      upd(va + kIndexAt(cv, vk, e.clientX));
+    }
     if (e.cancelable) e.preventDefault();
   });
   cv.addEventListener("pointermove", e => {
-    if (scrub || e.pointerType === "mouse") upd(kIndexAt(cv, k, e.clientX));
+    if (pinch && ptrs.has(e.pointerId)) {
+      ptrs.set(e.pointerId, e.clientX);
+      const xs = [...ptrs.values()];
+      if (xs.length === 2) {
+        const nd = Math.abs(xs[0] - xs[1]) || 1;
+        const len0 = pinch.vb - pinch.va + 1;
+        const nl = Math.max(MINW, Math.min(n, Math.round(len0 * pinch.d / nd)));
+        if (nl !== vb - va + 1) {
+          const mid = Math.round((pinch.va + pinch.vb) / 2);
+          let na = Math.round(mid - (nl - 1) / 2);
+          na = Math.max(0, Math.min(n - nl, na));
+          va = na; vb = na + nl - 1;
+          selG = Math.max(va, Math.min(vb, selG));
+          draw(selG - va);
+          if (info) info.innerHTML = kInfoHtml(k, selG);
+          if (opts.onSel) opts.onSel(selG);
+          fireView();
+        }
+      }
+      return;
+    }
+    if (scrub || e.pointerType === "mouse") {
+      /* 边缘跟随平移：已缩放时把光标拖出可见区边缘，区间跟随移动，
+         选中根随到新边缘（筹码峰截至日随之走）。 */
+      const len = vb - va + 1;
+      if (scrub && len < n && len > 1) {
+        const r = cv.getBoundingClientRect();
+        const step = (cv.clientWidth - KPR - 4) / (len - 1);
+        const now = Date.now();
+        if (now - lastEdge > 50 && e.clientX > r.left + 2 + (len - 1) * step + step * 0.6 && vb < n - 1) {
+          lastEdge = now; shift(1); selG = vb; draw(selG - va);
+          if (info) info.innerHTML = kInfoHtml(k, selG);
+          if (opts.onSel) opts.onSel(selG);
+          return;
+        }
+        if (now - lastEdge > 50 && e.clientX < r.left + 2 - step * 0.6 && va > 0) {
+          lastEdge = now; shift(-1); selG = va; draw(selG - va);
+          if (info) info.innerHTML = kInfoHtml(k, selG);
+          if (opts.onSel) opts.onSel(selG);
+          return;
+        }
+      }
+      upd(va + kIndexAt(cv, vk, e.clientX));
+    }
   });
-  const end = () => { scrub = false; /* 十字线保留在最后一根，不清除 */ };
+  cv.addEventListener("wheel", e => {
+    e.preventDefault();
+    zoomAt(va + kIndexAt(cv, vk, e.clientX), e.deltaY > 0 ? 1.25 : 0.8);
+  }, {passive: false});
+  const end = e => {
+    if (e && e.pointerId != null) ptrs.delete(e.pointerId);
+    if (!ptrs.size) pinch = null;
+    scrub = false; /* 十字线保留在最后一根，不清除 */
+  };
   cv.addEventListener("pointerup", end);
   cv.addEventListener("pointercancel", end);
 }
@@ -1033,9 +1158,14 @@ function drawSub(b, sel){
    总量 = 当日换手率）。数据源 = 详情 JSON 的 csrc（近 250 日 OHLC +
    逐日换手率，与构建端同一 _turnover_series 口径），绝不用成交量冒充。
    侧栏贴在 K 线图右侧、与主图共用同一价格轴（drawKline 导出的
-   cv._g 几何）；十字光标移到哪一天，就重算截至那一天的分布。 */
-function chipsAt(cs, end){
-  const B = 120, start = Math.max(0, end - 249), n = end - start + 1;
+   cv._g 几何，缩放后即可见区间的价格轴）；CHART 轮起按 K 线当前
+   可见区间重算：区间 = [可见区首根的日线下标, 光标选中根的日线
+   下标]，切换周期/缩放/平移/移动光标任一动作都实时重算重绘。 */
+function chipsAt(cs, end, startFloor){
+  /* startFloor（CHART 轮）：K 线当前可见区间的日线起始下标——筹码只用
+     可见区间内的日线数据重算（切换周期/缩放/平移即换区间即重算）；
+     不传时退回原口径（截至日前 ≤250 日回溯）。 */
+  const B = 120, start = Math.max(0, end - 249, startFloor || 0), n = end - start + 1;
   if (n < 20) return null;
   let lo = Infinity, hi = -Infinity;
   for (let i = start; i <= end; i++){ lo = Math.min(lo, cs.l[i]); hi = Math.max(hi, cs.h[i]); }
@@ -1103,9 +1233,19 @@ function renderChipsPanel(){
   el.innerHTML = `<div class="muted" style="font-size:11px;margin-bottom:2px">筹码峰 · 截至 <span id="chipdate">—</span></div>
     <canvas id="chipcv" style="width:100%;display:block"></canvas>
     <div id="chipstats" style="font-size:11px;line-height:1.75"></div>
-    <div class="muted" style="font-size:10px;line-height:1.5;margin-top:2px">基于日线换手衰减模型估算，非 Level-2 真实筹码分布；随十字光标日期重算；红 = 获利筹码，青 = 套牢筹码，金线 = 截至日收盘，白虚线 = 平均成本</div>`;
+    <div class="muted" style="font-size:10px;line-height:1.5;margin-top:2px">日线换手模型估算，非 Level-2 真筹码；按 K 线当前可见区间实时重算（切换周期 / 缩放 / 平移 / 光标移动即重算）；红 = 获利筹码，青 = 套牢筹码，金线 = 区间末日收盘，白虚线 = 平均成本</div>`;
 }
-function updateChips(dailyIdx){
+/* 当前展示序列（聚合后）与选中根的日线下标（CHART 轮）：renderKChart
+   每次渲染时刷新；updateChipsVisible 据 K 线可见区间算筹码区间。 */
+let CURAGG = null, CURSEL_D = -1;
+function updateChipsVisible(){
+  if (!CURAGG || !CURAGG.map.length || CURSEL_D < 0) return;
+  const st = (KVIEW && KVIEW.state) ? KVIEW.state() : {a: 0, b: CURAGG.map.length - 1};
+  /* 可见区首根所在聚合组的首个日线下标（map 存每组末根日线下标） */
+  const startD = st.a <= 0 ? 0 : CURAGG.map[st.a - 1] + 1;
+  updateChips(CURSEL_D, startD);
+}
+function updateChips(dailyIdx, visStartD){
   const stats = $("#chipstats"), dateEl = $("#chipdate");
   if (!stats || !curData) return;
   const cs = curData.csrc, k = curData.k;
@@ -1114,15 +1254,21 @@ function updateChips(dailyIdx){
     return;
   }
   const end = cs.c.length - k.c.length + dailyIdx;
+  const csStart = Math.max(0, cs.c.length - k.c.length + (visStartD || 0));
   if (end < 19) {
     stats.innerHTML = '<span class="muted">该日之前样本不足 20 日，筹码缺失</span>';
     return;
   }
-  const res = chipsAt(cs, end);
+  if (end - csStart < 19) {
+    stats.innerHTML = '<span class="muted">当前可见区间不足 20 个交易日，筹码峰不重算（请缩小倍数、平移或点「复位」）</span>';
+    return;
+  }
+  const res = chipsAt(cs, end, csStart);
   if (!res) { stats.innerHTML = '<span class="muted">筹码计算无结果</span>'; return; }
   if (dateEl) dateEl.textContent = (cs.d && cs.d[end]) || "";
   stats.innerHTML = `获利 <b>${fmt(res.profit_pct, 1)}%</b><br>均本 ${fmt(res.avg_cost)}<br>` +
-    `90%区 ${fmt(res.zone90[0])}~${fmt(res.zone90[1])}<br>70%区 ${fmt(res.zone70[0])}~${fmt(res.zone70[1])}`;
+    `90%区 ${fmt(res.zone90[0])}~${fmt(res.zone90[1])}<br>70%区 ${fmt(res.zone70[0])}~${fmt(res.zone70[1])}<br>` +
+    `<span class="muted">区间 ${escT((cs.d && cs.d[csStart]) || "")} ~ ${escT((cs.d && cs.d[end]) || "")} · ${res.days} 日</span>`;
   drawChipsSide(res);
 }
 function drawChipsSide(res){
@@ -1301,6 +1447,7 @@ function fiveDayData(){
 function renderKChart(){
   renderPerBar();
   renderChipsPanel();
+  KVIEW = null; CURAGG = null; CURSEL_D = -1;
   const area = $("#karea"), info = $("#kinfo"), note = $("#knote");
   if (!area || !curData || !curData.k) return;
   SUBENABLED = KP.mode === "day";
@@ -1310,19 +1457,22 @@ function renderKChart(){
   if (DAILY_FAMILY.includes(KP.mode)) {
     const agg = KP.mode === "day"
       ? {k, map: k.c.map((_, i) => i)} : aggSeries(k, KP.mode);
-    setupKline(cv, agg.k, {info, onSel: i => { syncSubs(i); updateChips(agg.map[i]); }});
-    updateChips(agg.map[agg.map.length - 1]);
+    CURAGG = agg; CURSEL_D = agg.map[agg.map.length - 1];
+    setupKline(cv, agg.k, {info,
+      onSel: i => { CURSEL_D = agg.map[i]; syncSubs(i); updateChipsVisible(); },
+      onView: () => updateChipsVisible()});
+    updateChipsVisible();
     if (note) note.textContent = KP.mode === "year"
-      ? `年线由日线聚合：共 ${agg.k.c.length} 根（日线 ${k.c.length} 日，不足一年有多少显示多少）。`
+      ? `年线由日线聚合：共 ${agg.k.c.length} 根（日线 ${k.c.length} 日，不足一年有多少显示多少）。缩放/平移同日线，右侧筹码峰按当前可见区间重算。`
       : KP.mode === "day"
-      ? "手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收；右侧筹码峰随光标日期重算。"
-      : "周/月/年线由日线在前端聚合；右侧筹码峰随光标按该根 K 线的截至日重算。副图指标仅日线周期可用。";
+      ? "手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收；滚轮 / 双指 / ＋－缩放、◀ ▶ 平移、复位回全程，右侧筹码峰固定并排、按当前可见区间实时重算。"
+      : "周/月/年线由日线在前端聚合；缩放/平移同日线，右侧筹码峰按当前可见区间的日线数据实时重算。副图指标仅日线周期可用。";
   } else if (KP.mode === "minute") {
     if (TF.missing) { if (info) info.innerHTML = "该股不在分时覆盖范围（主板综合 Top 100 ∪ 成交额 Top 50 / 非主板专区综合 Top 50 ∪ 专区成交额 Top 50）。"; }
     else if (!TF.data) { if (info) info.innerHTML = "分时数据加载中…"; }
     else if (TF.data.minute) setupTfLine(cv, TF.data.minute, info);
     else if (info) info.innerHTML = "分时数据缺失。";
-    if (note) note.textContent = "分时 = 当日分钟线（腾讯 minute/query）。筹码峰为日线口径，分时/分钟周期不显示。";
+    if (note) note.textContent = `分时 = 当日分钟线（腾讯 ifzq minute/query）+ 均价线（金线，当日累计成交额 ÷ 累计成交量${TF.data && TF.data.minute && !Array.isArray(TF.data.minute.a) ? "；本份数据无累计额字段，均价以每分钟价 × 量累计近似" : ""}）+ 成交量柱；随盘中快照约 1 分钟更新，数据时间 ${TF.data && TF.data.generated_at ? TF.data.generated_at : "—"}。筹码峰为日线口径，分时/分钟周期不显示。`;
   } else if (KP.mode === "d5") {
     if (TF.missing) { if (info) info.innerHTML = "该股不在分时覆盖范围（同分时）。"; }
     else if (!TF.data) { if (info) info.innerHTML = "五日数据加载中…"; }
@@ -1341,9 +1491,36 @@ function renderKChart(){
       if (series) setupKline(cv, series, {info});
       else if (info) info.innerHTML = "该分钟周期数据缺失。";
     }
-    if (note) note.textContent = "分钟 K 线为腾讯 mkline 不复权口径（10 分钟由 5 分钟线两根合并），与日线前复权在除权日附近可能有小幅跳空。筹码峰为日线口径，此周期不显示。";
+    if (note) note.textContent = "分钟 K 线为腾讯 mkline 不复权口径（10 分钟由 5 分钟线两根合并），与日线前复权在除权日附近可能有小幅跳空；滚轮 / 双指 / ＋－缩放、◀ ▶ 平移、复位回全程。筹码峰为日线口径，此周期不显示。";
+  }
+  /* K 线类周期（日/周/月/年 + 分钟 K）的缩放/平移按钮行：KVIEW 由
+     setupKline 在本轮渲染里设置；没设上（数据缺失未建图）就不渲染。 */
+  if ((DAILY_FAMILY.includes(KP.mode) || ["m5", "m10", "m30", "m60"].includes(KP.mode)) && KVIEW) {
+    area.insertAdjacentHTML("beforeend",
+      `<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap">` +
+      `<span class="pill" style="cursor:pointer" onclick="KVIEW.panL()">◀ 平移</span>` +
+      `<span class="pill" style="cursor:pointer" onclick="KVIEW.panR()">平移 ▶</span>` +
+      `<span class="pill" style="cursor:pointer" onclick="KVIEW.zoomIn()">＋ 放大</span>` +
+      `<span class="pill" style="cursor:pointer" onclick="KVIEW.zoomOut()">－ 缩小</span>` +
+      `<span class="pill" style="cursor:pointer" onclick="KVIEW.reset()">复位</span></div>`);
   }
   renderSubControls();
+}
+/* 分时均价线数据（CHART 轮）：优先构建端 a 数组（腾讯累计成交额 ÷
+   累计成交量，当日真 VWAP）；旧 tf 数据无 a 时用每分钟价 × 量累计
+   近似（图下口径标注会注明）。盘中直连追加新分钟后长度对不上会
+   自动重算，不用旧缓存。 */
+function tfAvg(m){
+  if (m._a && m._a.length === m.c.length) return m._a;
+  if (Array.isArray(m.a) && m.a.length === m.c.length) { m._a = m.a; return m._a; }
+  const out = new Array(m.c.length);
+  let pv = 0, vv = 0;
+  for (let i = 0; i < m.c.length; i++){
+    pv += m.c[i] * (m.v[i] || 0); vv += (m.v[i] || 0);
+    out[i] = vv > 0 ? Math.round(pv / vv * 1000) / 1000 : m.c[i];
+  }
+  m._a = out;
+  return out;
 }
 function drawTfLine(cv, m, sel){
   const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = 200;
@@ -1352,6 +1529,8 @@ function drawTfLine(cv, m, sel){
   const n = m.c.length, padR = KPR, volH = 30, priceH = H - volH - 18;
   let mx = Math.max(...m.c), mn = Math.min(...m.c);
   if (m.prev != null) { mx = Math.max(mx, m.prev); mn = Math.min(mn, m.prev); }
+  const av = tfAvg(m);
+  av.forEach(v => { if (v != null) { mx = Math.max(mx, v); mn = Math.min(mn, v); } });
   const rg = (mx - mn) || 1; mn -= rg * .06; mx += rg * .06;
   const vmx = Math.max(...m.v, 1);
   const X = i => n > 1 ? i / (n - 1) * (W - padR - 4) + 2 : (W - padR) / 2;
@@ -1373,6 +1552,10 @@ function drawTfLine(cv, m, sel){
     const vh = m.v[i] / vmx * volH;
     g.fillRect(X(i) - bw / 2, H - 14 - vh, bw, vh);
   }
+  /* 均价线（金线，先画，压在价格线下层） */
+  g.beginPath(); g.strokeStyle = "#f0b90b"; g.lineWidth = 1;
+  av.forEach((v, i) => { if (v == null) return; i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); });
+  g.stroke();
   g.beginPath(); g.strokeStyle = "#e6eaf0"; g.lineWidth = 1.2;
   m.c.forEach((v, i) => { i ? g.lineTo(X(i), Y(v)) : g.moveTo(X(i), Y(v)); });
   g.stroke();
@@ -1401,8 +1584,9 @@ function setupTfLine(cv, m, infoEl){
   const show = i => {
     if (!info) return;
     const chg = m.prev ? (m.c[i] - m.prev) / m.prev * 100 : null;
+    const av = tfAvg(m);
     info.innerHTML = `<b>${m.t[i]}</b> 价 <b class="${cls(chg)}">${fmt(m.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
-      `<span class="muted">量 ${volTxt(m.v[i])} · 昨收 ${fmt(m.prev)}</span>`;
+      `<span class="muted">量 ${volTxt(m.v[i])} · 均价 ${fmt(av[i])} · 昨收 ${fmt(m.prev)}</span>`;
   };
   const upd = i => { drawTfLine(cv, m, i); show(i); };
   show(m.c.length - 1);
@@ -2128,7 +2312,7 @@ async function loadMainIndex(first){
     switchView("home");
   }
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；五日为真实 5 分钟线拼接；覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板专区综合 Top 50 ∪ 专区成交额 Top 50）/ 筹码峰贴 K 线右侧随十字光标按截至日重算（日线换手衰减模型，非 Level-2）/ 副图自选（最多 4 框，与主图共享十字线）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金/筹码等个股概念如实标不适用）/ 分类榜单独立页签 / 盘中各榜 Top 20 / ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 20 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 板块买卖点信号（双指标状态机 + 系统回测有效性面板，有效性不足会如实警示）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（二十二式白话卡 + 综合分构成公示）· 非主板专区：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，专区索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 3 秒刷新（失败回落快照，收盘后为收盘价）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法二十二式/资金综合评分 + 情绪/外围/板块决策/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板专区综合 Top 50 ∪ 专区成交额 Top 50）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金/筹码等个股概念如实标不适用）/ 分类榜单独立页签 / 盘中各榜 Top 20 / ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 20 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 板块买卖点信号（双指标状态机 + 系统回测有效性面板，有效性不足会如实警示）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（二十二式白话卡 + 综合分构成公示）· 非主板专区：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，专区索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 3 秒刷新（失败回落快照，收盘后为收盘价）· 仅供研究，不构成投资建议`;
 }
 
 /* ---------- 全站一键刷新（侧边悬浮按钮）：重拉最新已发布数据 ----------
