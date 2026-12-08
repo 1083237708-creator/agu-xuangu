@@ -772,6 +772,15 @@ def _process_one(symbol: str):
             rec["fund"] = stock_fundamentals(symbol)
         except Exception:  # noqa: BLE001
             rec["fund"] = None
+        # —— 参考数据（ROUND7）：主进程预热的市场级数据（解禁/增减持/
+        #    调研/盈利预测/两融/回购/质押/所属概念）查表组装，worker
+        #    零额外请求；整段缺失时 ref.available=False（前端标缺失）。
+        try:
+            from app.refdata import stock_ref
+
+            rec["ref"] = stock_ref(symbol)
+        except Exception:  # noqa: BLE001
+            rec["ref"] = None
         # —— 筹码前端重算源（ROUND5）：近 250 日 OHLC + 逐日换手率（小数），
         #    与 app.chips.chip_distribution 同一 _turnover_series 口径；前端
         #    按十字光标日期用同一换手衰减三角分布算法重算筹码峰。取不到
@@ -1089,6 +1098,23 @@ def main() -> None:
               f"（腾讯行情）", flush=True)
     except Exception as e:  # noqa: BLE001
         print(f"[warn] 基本面估值预热失败（不中断）：{str(e)[:100]}",
+              flush=True)
+
+    # —— ROUND7 参考数据预热：市场级一次性拉取（解禁/增减持/机构调研/
+    #    盈利预测/融资融券/回购/股权质押/概念板块/金十宏观/连板梯队），
+    #    落 data 层文件缓存供 worker 只读查表（个股零额外请求）；市场层
+    #    汇总在下方写站点根 refdata.json。逐类独立兜底，失败不中断。
+    refdata_doc = None
+    try:
+        from app.refdata import build_refdata
+
+        refdata_doc = build_refdata()
+        data_mod.json_cache_set("refdata_v1", refdata_doc)
+        print("[info] 参考数据预热完成：" + "，".join(
+            f"{k}={'OK' if v['ok'] else '缺失'}({v['n']})"
+            for k, v in refdata_doc["meta"].items()), flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 参考数据预热失败（不中断）：{str(e)[:100]}",
               flush=True)
 
     print(f"[info] 全集 {len(syms)} 只，进程数 {args.procs}，开始分析…", flush=True)
@@ -1654,8 +1680,28 @@ def main() -> None:
     else:
         index["changes"] = {"baseline_date": None, "note": "子集构建未做昨日对比"}
 
+    if refdata_doc:
+        index["stats"]["refdata"] = {
+            k: {"ok": v["ok"], "n": v["n"]}
+            for k, v in refdata_doc["meta"].items()}
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
+
+    # —— ROUND7 市场级参考数据文件 refdata.json：两融趋势/调研热度榜/
+    #    解禁日历/高质押榜/概念板块榜/金十宏观历史/连板梯队 + 每类来源
+    #    与口径（meta），前端总览独立加载，不影响既有文件口径。 ——
+    if refdata_doc:
+        try:
+            with open(os.path.join(args.out, "refdata.json"), "w",
+                      encoding="utf-8") as f:
+                json.dump({"generated_at": refdata_doc["generated_at"],
+                           "market": refdata_doc["market"],
+                           "meta": refdata_doc["meta"]},
+                          f, ensure_ascii=False, separators=(",", ":"))
+            print("[info] refdata.json 已生成（市场级参考数据）", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] refdata.json 写入失败（不中断）："
+                  f"{str(e)[:100]}", flush=True)
 
     # —— ROUND6 全市场代码表（沪深京）：发布到站点根目录，供盘中快照
     #    通道算全市场广度（快照工作流以已部署站点为基底，能直接读到）。

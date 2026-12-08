@@ -99,6 +99,14 @@ def _fetch_pool(kind: str, date_str: str) -> tuple[list[dict], int | None]:
             "zbc": int(x.get("zbc") or 0),
             "industry": str(x.get("hybk", "")),
             "fbt": x.get("fbt"),
+            # ROUND7 打板增强：末封时间/换手/成交额/涨停统计（原始字段
+            # 直出，既有口径字段一字未动，盘中快照共用本归一化无副作用；
+            # 消费者 = refdata.fetch_zt_ladder 梯队：lbt/hs 直出渲染、
+            # zttj 归一为 zt_stat「N天M板」在梯队行展示）
+            "lbt": x.get("lbt"),
+            "hs": float(x.get("hs") or 0),
+            "amount": float(x.get("amount") or 0),
+            "zttj": x.get("zttj") or {},
         })
     return rows, (int(tc) if tc is not None else len(rows))
 
