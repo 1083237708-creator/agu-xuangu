@@ -1,4 +1,4 @@
-"""策略信号回放（v4 新增，v5 扩至二十二式）：命名战法的逐根信号机 + 本标的历史统计。
+"""策略信号回放（v4 新增，v5 扩至二十二式，侦察整合轮扩至六十五式）：命名战法的逐根信号机 + 本标的历史统计。
 
 与 strategies.py 的关系：strategies 只判「最后一根是否命中」；本模块把
 各式的入场条件逐根向量化回放（口径与 strategies 同源，个别多窗口条件
@@ -275,6 +275,417 @@ def _sig_arrays(df: pd.DataFrame) -> dict[str, np.ndarray]:
                 and cv[t] >= peak * 0.97 and cv[t] >= pit * 1.08:
             pit_sig[t] = True
     out["黄金坑式"] = pit_sig
+
+    # ================= 侦察整合轮四十三式（口径与 strategies.py 同源） ====
+    lu_a = chg >= 9.5
+    e13 = c.ewm(span=13, adjust=False).mean()
+    e34 = c.ewm(span=34, adjust=False).mean()
+    e55 = c.ewm(span=55, adjust=False).mean()
+    e13v, e34v, e55v = e13.values, e34.values, e55.values
+    ma250s = c.rolling(250).mean()
+    # 回踩年线式：MA250 走平上行、近 5 日回踩年线 ±3% 不破、收阳站稳
+    touch250 = ((l <= ma250s * 1.03) & (l >= ma250s * 0.96)).values
+    touch250_5 = np.zeros(n, dtype=bool)
+    for i in range(n):
+        touch250_5[i] = bool(touch250[max(0, i - 4):i + 1].any())
+    out["回踩年线式"] = (ma250s.values >= np.roll(ma250s.values, 21) * 0.995) \
+        & touch250_5 & (cv > ma250s.values) & (chg > 0)
+    # 停机坪式：涨停后 3~6 日高位横盘（守涨停收盘 95%、振幅 ≤7%、缩量）
+    apron = np.zeros(n, dtype=bool)
+    for j in np.where(lu_a)[0]:
+        base = cv[j]
+        v_at = vv[j:j + 2].mean() if j + 1 < n else vv[j]
+        for t in range(j + 3, min(j + 7, n)):
+            seg_c = cv[j + 1:t + 1]
+            if (seg_c >= base * 0.95).all() \
+                    and seg_c.max() / seg_c.min() - 1 <= 0.07 \
+                    and vv[t - 1:t + 1].mean() < v_at:
+                apron[t] = True
+    out["停机坪式"] = apron
+    # 涨停洗盘式：涨停后 1 日阴线洗盘不破半分位、其后 1~2 日收复涨停收盘
+    wash = np.zeros(n, dtype=bool)
+    for j in np.where(lu_a)[0]:
+        if j + 1 >= n:
+            continue
+        mid_j = (ov[j] + cv[j]) / 2
+        if cv[j + 1] >= mid_j and chg[j + 1] < 2:
+            for t in (j + 2, j + 3):
+                if t < n and cv[t] > cv[j] and cv[t] > ov[t]:
+                    wash[t] = True
+    out["涨停洗盘式"] = wash
+    # 一进二式：昨日首板（前 10 日无涨停）、今日高开 ≥2% 二板
+    lu_prior10 = np.zeros(n, dtype=bool)
+    for i in range(n):
+        lu_prior10[i] = bool(lu_a[max(0, i - 10):i].any())
+    first_y = np.roll(lu_a, 1) & ~np.roll(lu_prior10, 1)
+    first_y[0] = False
+    gap_a = ov / np.roll(cv, 1) - 1
+    out["一进二式"] = first_y & (gap_a >= 0.02) & lu_a
+    # 跌停错杀式：上升趋势中跌停、1~3 日内收复跌停前收盘
+    mistake = np.zeros(n, dtype=bool)
+    ma60v = ma60.values
+    for j in np.where(chg <= -9.5)[0]:
+        if j < 61:
+            continue
+        if cv[j - 1] > ma60v[j - 1] and ma60v[j - 1] > ma60v[j - 6]:
+            for t in range(j + 1, min(j + 4, n)):
+                if cv[t] >= cv[j - 1] * 0.99:
+                    mistake[t] = True
+                    break
+    out["跌停错杀式"] = mistake
+    # 龙回头式：30 日 ≥2 涨停、自高点回撤 8%~25%、缩量回踩 MA10、收阳
+    lu30 = pd.Series(lu_a).rolling(30).sum().values
+    peak30 = c.rolling(30).max().values
+    retrace = (peak30 - cv) / np.where(peak30 > 0, peak30, np.nan) * 100
+    low3min = l.rolling(3).min().values
+    ma10max3 = ma10.rolling(3).max().values
+    near10 = (cv <= ma10.values * 1.06) & (low3min <= ma10max3 * 1.02)
+    shrink_v = (v.rolling(5).mean() < v.rolling(30).mean() * 0.75).values
+    out["龙回头式"] = (lu30 >= 2) & (retrace >= 8) & (retrace <= 25) \
+        & near10 & shrink_v & (chg > 0)
+    # 首阴式：≥2 连板后第一根阴线
+    lu_run = np.zeros(n, dtype=int)
+    for i in range(n):
+        lu_run[i] = lu_run[i - 1] + 1 if lu_a[i] else 0
+    out["首阴式"] = (np.roll(lu_run, 1) >= 2) & (chg < 0) & ~lu_a
+    out["首阴式"][0] = False
+    # 一阳穿三线 / 出水芙蓉 / 蛟龙出海（三式同源、附加条件不同）
+    max3 = pd.concat([ma5, ma10, ma20s], axis=1).max(axis=1)
+    min3 = pd.concat([ma5, ma10, ma20s], axis=1).min(axis=1)
+    cross3 = (np.roll(cv, 1) < np.roll(min3.values, 1)) & (cv > max3.values) & (cv > ov)
+    spread3_y = (max3.shift(1) / min3.shift(1) - 1).values
+    out["一阳穿三线式"] = cross3 & (vr >= 1.2)
+    out["出水芙蓉式"] = cross3 & (spread3_y < 0.03) & (chg >= 5) & (vr >= 1.8)
+    out["蛟龙出海式"] = cross3 & (pos120 < 0.5) & (vr >= 2.0)
+    # 涨停回马枪式：涨停后 3~8 日回踩不破 93%、缩量、今日重上漲停收盘
+    comeback = np.zeros(n, dtype=bool)
+    for j in np.where(lu_a)[0]:
+        for t in range(j + 4, min(j + 10, n)):
+            seg_c = cv[j + 1:t]
+            if not len(seg_c):
+                continue
+            if seg_c.min() >= cv[j] * 0.93 \
+                    and vv[j + 1:t].mean() < vv[j] * 0.8 \
+                    and cv[t] > cv[j] and chg[t] > 2:
+                comeback[t] = True
+    out["涨停回马枪式"] = comeback
+    # 双响炮式：首板后整理（守开盘×0.9、不超收盘×1.15）今日再涨停
+    cannon = np.zeros(n, dtype=bool)
+    for t in np.where(lu_a)[0]:
+        for j in range(t - 2, max(t - 31, 0), -1):
+            if not lu_a[j]:
+                continue
+            seg_c = cv[j + 1:t]
+            if len(seg_c) and (seg_c >= ov[j] * 0.9).all() \
+                    and (seg_c <= cv[j] * 1.15).all():
+                cannon[t] = True
+            break
+    out["双响炮式"] = cannon
+    # 二板定龙头式
+    out["二板定龙头式"] = lu_a & np.roll(lu_a, 1) & (vv >= np.roll(vv, 1) * 1.5)
+    out["二板定龙头式"][0] = False
+    # 龙头反包式：强势股大阴后 1~3 日大阳反包阴线实体
+    engulf = np.zeros(n, dtype=bool)
+    for t in range(25, n):
+        strong = lu_a[max(0, t - 25):max(0, t - 3)].any() \
+            or cv[t - 4] / cv[t - 24] - 1 >= 0.2
+        if not strong:
+            continue
+        for j in range(t - 1, t - 4, -1):
+            if chg[j] <= -5 and cv[t] >= ov[j] and chg[t] >= 5 and vr[t] >= 1.3:
+                engulf[t] = True
+                break
+    out["龙头反包式"] = engulf
+    # 二波战法式：首波 ≥30% 后回调 15%~35%、今日放量突破首波前高
+    wave2 = np.zeros(n, dtype=bool)
+    for t in range(59, n):
+        win = cv[t - 45:t - 9]
+        if not len(win):
+            continue
+        pos = t - 45 + int(np.argmax(win))
+        if pos < 25:
+            continue
+        peak = cv[pos]
+        if peak / cv[pos - 25] - 1 < 0.3:
+            continue
+        pull = (peak - cv[pos + 1:t].min()) / peak if t > pos + 1 else 0
+        if 0.15 <= pull <= 0.35 and cv[t] > peak and vr[t] >= 1.5:
+            wave2[t] = True
+    out["二波战法式"] = wave2
+    # 弱转强式：昨日烂板（涨停但低点涨幅 <6%）或大阴、今日高开 ≥3% 涨停
+    rotten_y = np.roll(lu_a, 1) & (np.roll(lv, 1) / np.roll(cv, 2) - 1 < 0.06)
+    bigyin_y = np.roll(chg, 1) <= -5
+    out["弱转强式"] = (rotten_y | bigyin_y) & (gap_a >= 0.03) & lu_a
+    # T字板式：开盘/收盘 ≥昨收×1.095、低点 ≤昨收×1.065
+    pc_a = np.roll(cv, 1)
+    out["T字板式"] = (ov >= pc_a * 1.095) & (cv >= pc_a * 1.095) & (lv <= pc_a * 1.065)
+    out["T字板式"][0] = False
+    # 红杏出墙式：收盘上穿 EMA13、EMA13 走平、此前下跌/低位
+    cross_e13 = (np.roll(cv, 1) <= np.roll(e13v, 1)) & (cv > e13v)
+    flat_e13 = e13v >= np.roll(e13v, 3) * 0.998
+    high120 = h.rolling(120).max().values
+    declined_a = (np.roll(cv, 60) > np.roll(cv, 20)) \
+        | (cv < np.where(high120 > 0, high120, np.nan) * 0.75)
+    out["红杏出墙式"] = cross_e13 & flat_e13 & declined_a
+    # 蚂蚁上树式：三线粘合 <10%、近 5 日 ≥4 根小阳、5 日涨 3%~15%、站上 EMA55、量温和放大
+    emax = pd.concat([e13, e34, e55], axis=1).max(axis=1)
+    emin = pd.concat([e13, e34, e55], axis=1).min(axis=1)
+    spread_e = (emax / emin - 1).values
+    small_yang_n = pd.Series(((chg >= 0) & (chg <= 5)).astype(int)).rolling(5).sum().values
+    gain5_a = cv / np.roll(cv, 5) - 1
+    v5m = v.rolling(5).mean().values
+    v5m_prev = np.roll(v5m, 5)
+    out["蚂蚁上树式"] = (spread_e < 0.10) & (small_yang_n >= 4) \
+        & (gain5_a >= 0.03) & (gain5_a <= 0.15) & (cv > e55v) \
+        & (v5m > v5m_prev) & (v5m < v5m_prev * 2)
+    # 黑客点击式：13/55 线距 <0.5%、开盘在 55 线上、收阴回踩不破
+    dist_e = np.abs(e13v - e55v) / np.where(e55v > 0, e55v, np.nan)
+    out["黑客点击式"] = (dist_e < 0.005) & (ov >= e55v) & (cv < ov) & (lv >= e55v * 0.99)
+    # 梅开二度式：EMA13 二次金叉 EMA34、期间收盘不下 EMA55×0.98
+    g1334b = _cross_list(e13v, e34v, True)
+    meikai = np.zeros(n, dtype=bool)
+    for gi, g2 in enumerate(g1334b):
+        prior = [x for x in g1334b[:gi] if x <= g2 - 10]
+        if not prior:
+            continue
+        g1 = prior[-1]
+        seg_ok = bool((cv[g1:g2 + 1] >= e55v[g1:g2 + 1] * 0.98).all())
+        if seg_ok:
+            meikai[g2:min(n, g2 + 3)] = True
+    out["梅开二度式"] = meikai
+    # 揭竿而起式：昨日三线粘合 <5%、今日阳 ≥3% 站上三线创 5 日新高放量
+    spread_e_y = np.roll(spread_e, 1)
+    out["揭竿而起式"] = (spread_e_y < 0.05) & (chg >= 3) & (cv > emax.values) \
+        & (cv >= pd.Series(cv).rolling(5).max().values) & (vr >= 1.5)
+    # 三线推进式：13>34>55 多头、三线齐升、站上 13 线、前期 60 日振幅 <30%
+    h60s = h.shift(10).rolling(60).max().values
+    l60s = l.shift(10).rolling(60).min().values
+    amp60 = (h60s - l60s) / np.where(l60s > 0, l60s, np.nan)
+    rising_e = (e13v > np.roll(e13v, 5)) & (e34v > np.roll(e34v, 5)) & (e55v > np.roll(e55v, 5))
+    out["三线推进式"] = (e13v > e34v) & (e34v > e55v) & rising_e & (cv > e13v) & (amp60 < 0.30)
+    # 投石问路式：EMA13 金叉 EMA34（≤2 日）但仍在 EMA55 之下
+    toushi = np.zeros(n, dtype=bool)
+    for g in g1334b:
+        toushi[g:min(n, g + 3)] = True
+    out["投石问路式"] = toushi & (e13v < e55v)
+    # 三金叉见底式：3 日内均线/均量/MACD 三金叉 + 底部（收盘 <MA60×1.02）
+    def _cross_mask(xs):
+        m = np.zeros(n, dtype=bool)
+        for x in xs:
+            m[x:min(n, x + 4)] = True
+        return m
+
+    vma5, vma10 = v.rolling(5).mean(), v.rolling(10).mean()
+    out["三金叉见底式"] = _cross_mask(_cross_list(ma5v, ma10v, True)) \
+        & _cross_mask(_cross_list(vma5.values, vma10.values, True)) \
+        & _cross_mask(_cross_list(dif_s.values, dea_s.values, True)) \
+        & (cv < ma60v * 1.02)
+    # 青龙取水式：沿 MA60 盘升（贴合度 ≥0.6）、MA60 上行、近 5 日回踩 + 量芝麻点、收阳站回
+    hug = pd.Series((np.abs(cv / np.where(ma60v > 0, ma60v, np.nan) - 1) <= 0.08).astype(float)).rolling(60).mean().values
+    touch60 = ((l <= ma60 * 1.02) & (l >= ma60 * 0.95)).values
+    touch60_5 = np.zeros(n, dtype=bool)
+    for i in range(n):
+        touch60_5[i] = bool(touch60[max(0, i - 4):i + 1].any())
+    dry_v = (v.rolling(5).min() <= v.rolling(20).mean() * 0.5).values
+    out["青龙取水式"] = (hug >= 0.6) & (ma60v > np.roll(ma60v, 20)) & touch60_5 \
+        & dry_v & (cv > ma60v) & (chg > 0)
+    # 葛兰碧买点式（MA60 四类买点）
+    gran = np.zeros(n, dtype=bool)
+    for t in range(70, n):
+        m1, m6, m11 = ma60v[t], ma60v[t - 5], ma60v[t - 10]
+        if np.isnan(m11):
+            continue
+        if m1 > m6 and m6 <= m11 * 1.001 and cv[t - 1] <= ma60v[t - 1] and cv[t] > m1:
+            gran[t] = True
+        elif cv[t] > m1 and m1 > m6 and any(
+                lv[i] <= ma60v[i] * 1.02 and cv[i] >= ma60v[i]
+                for i in (t - 2, t - 1, t)):
+            gran[t] = True
+        elif cv[t] > m1 and any(cv[i] < ma60v[i] for i in (t - 3, t - 2, t - 1)):
+            gran[t] = True
+        elif cv[t - 1] <= ma60v[t - 1] * 0.92 and m1 >= m6 * 0.998 and chg[t] > 0:
+            gran[t] = True
+    out["葛兰碧买点式"] = gran
+    # 黄金柱式：柱日（t-3）倍量/高量 + 后 3 日不破实底 + 量缩
+    def _pillar_ok(j):
+        if j < 1:
+            return False
+        dbl = vv[j] >= vv[j - 1] * 2
+        hi60 = vv[j] >= vv[max(0, j - 60):j + 1].max() * 0.999
+        if not (dbl or hi60):
+            return False
+        return bool((cv[j + 1:j + 4] >= ov[j]).all()) and vv[j + 3] < vv[j + 1]
+
+    pillar_arr = np.zeros(n, dtype=bool)
+    for j in range(1, n - 3):
+        pillar_arr[j] = _pillar_ok(j)
+    golden = np.zeros(n, dtype=bool)
+    for j in np.where(pillar_arr)[0]:
+        golden[j + 3] = True
+    out["黄金柱式"] = golden
+    # 回踩黄金线式：已确立黄金柱的实底线，近 3 日回踩不破、今日放量收阳
+    gline = np.zeros(n, dtype=bool)
+    for j in np.where(pillar_arr)[0]:
+        line = ov[j]
+        for t in range(j + 4, min(j + 16, n)):
+            touched = bool(((lv[t - 2:t + 1] <= line * 1.02)
+                            & (lv[t - 2:t + 1] >= line * 0.97)).any())
+            if touched and cv[t] > line and chg[t] > 0 and vr[t] >= 1.3:
+                gline[t] = True
+    out["回踩黄金线式"] = gline
+    # 高量不破式：高量柱后 3~10 日收盘不破其实底（状态型）
+    hv_hold = np.zeros(n, dtype=bool)
+    for j in range(1, n):
+        dbl = vv[j] >= vv[j - 1] * 2
+        hi60 = vv[j] >= vv[max(0, j - 60):j + 1].max() * 0.999
+        if not (dbl or hi60):
+            continue
+        for t in range(j + 3, min(j + 11, n)):
+            if (cv[j + 1:t + 1] >= ov[j]).all():
+                hv_hold[t] = True
+    out["高量不破式"] = hv_hold
+    # 极阴次阳式：昨日放量大阴、今日阳线收复实体过半
+    mid_y = (np.roll(ov, 1) + np.roll(cv, 1)) / 2
+    out["极阴次阳式"] = (np.roll(chg, 1) <= -5) & (np.roll(cv, 1) < np.roll(ov, 1)) \
+        & (np.roll(vv, 1) >= np.roll(v.rolling(5).mean().values, 2) * 1.3) \
+        & (cv >= mid_y) & (cv > ov)
+    # 假阴真阳式：昨日高开假阴放量、今日收盘过昨日开盘（实顶）
+    fake_y = (np.roll(ov, 1) > np.roll(cv, 2)) & (np.roll(cv, 1) < np.roll(ov, 1)) \
+        & (np.roll(cv, 1) > np.roll(cv, 2)) & (np.roll(vv, 1) > np.roll(vv, 2))
+    out["假阴真阳式"] = fake_y & (cv > np.roll(ov, 1))
+    # 百日低量式：昨日量为近 100 日地量（容差 10%）、今日倍量阳启动
+    low100_y = np.roll(v.rolling(100).min().values, 1)
+    out["百日低量式"] = (np.roll(vv, 1) <= low100_y * 1.1) \
+        & (vv >= np.roll(vv, 1) * 2) & (chg >= 2)
+    # 梯量柱式：三日量逐日递增 ≥10%、第四日不回落
+    lad_v = (np.roll(vv, 2) >= np.roll(vv, 3) * 1.1) & (np.roll(vv, 1) >= np.roll(vv, 2) * 1.1)
+    day4_ok = ((chg >= 0) & (vv < np.roll(vv, 1))) | ((chg > 0) & (vv >= np.roll(vv, 1)))
+    out["梯量柱式"] = lad_v & day4_ok
+    # 凹口淘金式：长阴短柱凹口、平衡线（阴线收盘）企稳、今日阳线启动
+    aokou = np.zeros(n, dtype=bool)
+    for t in range(39, n):
+        for j in range(t - 2, max(t - 12, 0), -1):
+            if chg[j] > -6:
+                continue
+            if vv[j] > vv[max(0, j - 20):j].mean() * 1.2:
+                continue
+            line = cv[j]
+            seg_c = cv[j + 1:t]
+            if len(seg_c) and (np.abs(seg_c / line - 1) <= 0.06).all() \
+                    and chg[t] >= 2 and cv[t] > line:
+                aokou[t] = True
+            break
+    out["凹口淘金式"] = aokou
+    # 长腿踩线式：昨日长下影（≥2 倍实体）踩 MA20/MA60/前低、今日收阳
+    body_y = np.abs(np.roll(cv, 1) - np.roll(ov, 1))
+    lower_y = np.minimum(np.roll(ov, 1), np.roll(cv, 1)) - np.roll(lv, 1)
+    sup60 = l.shift(1).rolling(60).min().values
+    on_line = (np.abs(np.roll(lv, 1) - np.roll(ma20v, 1)) / np.roll(ma20v, 1) <= 0.015) \
+        | (np.abs(np.roll(lv, 1) - np.roll(ma60v, 1)) / np.roll(ma60v, 1) <= 0.015) \
+        | (np.abs(np.roll(lv, 1) - np.roll(sup60, 1)) / np.roll(sup60, 1) <= 0.015)
+    out["长腿踩线式"] = (lower_y >= 2 * np.maximum(body_y, 1e-9)) & on_line & (cv > ov)
+    # 价升量缩式：创 20 日新高、量 ≤前 20 日最大量一半、均量萎缩、站上 MA20
+    newhi20 = cv >= pd.Series(cv).rolling(20).max().values
+    vmax_prev20 = np.roll(v.rolling(20).max().values, 1)
+    out["价升量缩式"] = newhi20 & (vv <= vmax_prev20 * 0.5) \
+        & (v.rolling(5).mean().values < v.rolling(20).mean().values * 0.8) \
+        & (cv > ma20v)
+    # 倍量过左峰式：量 ≥昨日 2 倍、收盘突破左峰（前 120 日最高价）
+    peak_l = h.shift(1).rolling(120).max().values
+    out["倍量过左峰式"] = (vv >= np.roll(vv, 1) * 2) & (cv > peak_l) \
+        & (np.roll(cv, 1) <= peak_l)
+    # 接力小双阳式：40 日双底（两低差 ≤2%）后双阳接力
+    dyang = np.zeros(n, dtype=bool)
+    for t in range(44, n):
+        lows = lv[t - 39:t + 1]
+        i2 = 30 + int(np.argmin(lows[30:]))
+        head = lows[:i2 - 3]
+        if not len(head):
+            continue
+        i1 = int(np.argmin(head))
+        if abs(lows[i2] - lows[i1]) / lows[i1] > 0.02:
+            continue
+        if cv[t] > ov[t] and cv[t - 1] > ov[t - 1] and lv[t] > lv[t - 1] \
+                and cv[t] > lows[i2]:
+            dyang[t] = True
+    out["接力小双阳式"] = dyang
+    # 价托式：三金叉 10 日内成托、完成 ≤3 日、MA20 上行、非金蜘蛛紧凑型
+    l510b, l520b, l1020b = _last_arr(g510), _last_arr(g520), _last_arr(g1020)
+    jiatuo = np.zeros(n, dtype=bool)
+    for t in range(n):
+        x1, x2, x3 = l510b[t], l520b[t], l1020b[t]
+        if min(x1, x2, x3) < 0:
+            continue
+        done_i, span_i = max(x1, x2, x3), max(x1, x2, x3) - min(x1, x2, x3)
+        if t - done_i > 3 or span_i > 10:
+            continue
+        pxs = [(ma5v[x1] + ma10v[x1]) / 2, (ma5v[x2] + ma20v[x2]) / 2,
+               (ma10v[x3] + ma20v[x3]) / 2]
+        tight = min(pxs) > 0 and (max(pxs) - min(pxs)) / min(pxs) <= 0.02
+        if span_i <= 4 and tight:
+            continue  # 金蜘蛛口径，不重复计价托
+        if ma20v[t] > ma20v[t - 3]:
+            jiatuo[t] = True
+    out["价托式"] = jiatuo
+    # MACD底背离式：近 4 日股价 30 日新低、DIF 未创新低、其后金叉
+    macd_div = np.zeros(n, dtype=bool)
+    difv = dif_s.values
+    deav = dea_s.values
+    for t in range(59, n):
+        pos = t - 3 + int(np.argmin(cv[t - 3:t + 1]))
+        prior = cv[pos - 30:pos - 3]
+        if not len(prior):
+            continue
+        p_pos = pos - 30 + int(np.argmin(prior))
+        if not (cv[pos] <= cv[p_pos] * 1.005 and difv[pos] > difv[p_pos]):
+            continue
+        if any(difv[i] > deav[i] and difv[i - 1] <= deav[i - 1]
+               for i in range(max(pos, t - 2), t + 1)):
+            macd_div[t] = True
+    out["MACD底背离式"] = macd_div
+    # 筹码低位单峰密集式（回放代理口径）：近 120 日量加权收盘价分布的
+    # 15%/85% 分位宽度 <12% 且中价位于 250 日振幅下半部。与 strategies
+    # 的筹码模型口径不同（回放无法逐根重算换手模型），差异在此标明。
+    dense = np.zeros(n, dtype=bool)
+    for t in range(119, n):
+        w_c = cv[t - 119:t + 1]
+        w_v = vv[t - 119:t + 1]
+        if w_v.sum() <= 0:
+            continue
+        order = np.argsort(w_c)
+        cw = np.cumsum(w_v[order]) / w_v.sum()
+        p15 = w_c[order][min(int(np.searchsorted(cw, 0.15)), 119)]
+        p85 = w_c[order][min(int(np.searchsorted(cw, 0.85)), 119)]
+        mid = (p15 + p85) / 2
+        if mid <= 0:
+            continue
+        seg = slice(max(0, t - 249), t + 1)
+        lo_r, hi_r = lv[seg].min(), hv[seg].max()
+        if (p85 - p15) / mid * 100 < 12 and mid <= lo_r + (hi_r - lo_r) * 0.5:
+            dense[t] = True
+    out["筹码低位单峰密集式"] = dense
+    # 月线反转式：日线重采样月线，5 月线由平转升且月收盘站其上（信号
+    # 标在当月各交易日，as-of 口径：用截至当日的月收盘近似月收盘）
+    monthly_sig = np.zeros(n, dtype=bool)
+    try:
+        _md = pd.DataFrame({"date": df["date"], "close": cv})
+        _md["ym"] = pd.to_datetime(_md["date"]).dt.strftime("%Y-%m")
+        _mclose = _md.groupby("ym")["close"].last()
+        if len(_mclose) >= 8:
+            _mma5 = _mclose.rolling(5).mean()
+            _cond = {}
+            for k in range(5, len(_mclose)):
+                _cond[_mclose.index[k]] = bool(
+                    _mclose.iloc[k] > _mma5.iloc[k]
+                    and _mma5.iloc[k] > _mma5.iloc[k - 1]
+                    and _mma5.iloc[k - 1] <= _mma5.iloc[k - 2] * 1.002)
+            _bar_ym = _md["ym"].values
+            for t in range(n):
+                if _cond.get(_bar_ym[t]):
+                    monthly_sig[t] = True
+    except Exception:  # noqa: BLE001
+        pass
+    out["月线反转式"] = monthly_sig
     for k in out:
         out[k] = np.nan_to_num(out[k].astype(bool), nan=False)
     return out
@@ -308,7 +719,7 @@ def _state_machine(sig: np.ndarray, close: np.ndarray, ma20: np.ndarray):
 
 
 def strategy_states(df: pd.DataFrame) -> dict:
-    """二十二式逐个：最近信号 / 当前状态 / 历史统计。df 需 ≥130 根。"""
+    """六十五式逐个：最近信号 / 当前状态 / 历史统计。df 需 ≥130 根。"""
     if df is None or len(df) < 130:
         return {"available": False, "note": "日线不足 130 根，策略回放未计算",
                 "strategies": []}

@@ -133,14 +133,20 @@ _DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 
 def _dc_pages(report: str, sort_col: str, max_pages: int,
               page_size: int = 500, stop_before: str | None = None,
-              date_col: str = "END_DATE") -> list[dict]:
+              date_col: str = "END_DATE",
+              filter_str: str | None = None,
+              sort_types: int = -1) -> list[dict]:
     """东财数据中心直连分页（倒序）：stop_before 给定则某页出现早于该
-    日期的数据后收尾（仍收下该页内不早于界限的行由调用方过滤）。"""
+    日期的数据后收尾（仍收下该页内不早于界限的行由调用方过滤）。
+    filter_str 为数据中心过滤语法（如 (HOLD_DATE='2026-09-30')，日期
+    用单引号、字符串枚举值用双引号，实测口径见 fetch_north）。"""
     rows: list[dict] = []
     for pn in range(1, max_pages + 1):
         p = {"reportName": report, "columns": "ALL", "pageNumber": pn,
              "pageSize": page_size, "sortColumns": sort_col,
-             "sortTypes": -1, "source": "WEB", "client": "WEB"}
+             "sortTypes": sort_types, "source": "WEB", "client": "WEB"}
+        if filter_str:
+            p["filter"] = filter_str
         last_err = None
         for _try in range(3):
             try:
@@ -225,6 +231,213 @@ def fetch_holdchg(today: date) -> tuple[dict, dict]:
     except Exception as e:  # noqa: BLE001
         return {}, _meta(False, "东方财富数据中心（高管持股变动明细）",
                          0, time.time() - t0, f"抓取失败：{str(e)[:80]}")
+
+
+# ---------------------------------------------------------------- 股东户数
+def _conc_label(chg_pct: float | None) -> str:
+    """户数环比 → 集中度标签（本站划分口径，页面与 meta 同步公示）：
+    ≤-10% 明显集中 / -10%~-3% 趋于集中 / -3%~3% 基本稳定 /
+    3%~10% 趋于分散 / >10% 明显分散。户数减少不等于真筹码集中，
+    仅作户数变化方向参考。"""
+    if chg_pct is None:
+        return ""
+    if chg_pct <= -10:
+        return "明显集中"
+    if chg_pct <= -3:
+        return "趋于集中"
+    if chg_pct < 3:
+        return "基本稳定"
+    if chg_pct < 10:
+        return "趋于分散"
+    return "明显分散"
+
+
+def fetch_holders(today: date) -> tuple[dict, dict, dict]:
+    """股东户数 / 筹码集中度（东财数据中心 RPT_HOLDERNUMLATEST）。
+
+    该报表为「每股最新一期」全量（约 5,585 行，分页拉齐）。个股：
+    {d 报告期, num 股东户数, chg_pct 环比变化(%), chg_num 环比增减户数,
+    avg_shares 户均持股数, avg_mcap_wan 户均持股市值(万元),
+    pre_d 上一期报告期, notice_d 公告日, conc 集中度标签}。
+    市场榜 board：{down: 户数骤降 Top20, up: 户数骤增 Top20}，入榜
+    过滤：有上一期可比数据、户数 ≥1000、环比在 [-90%, 900%] 内
+    （剔除新上市等无可比基数的极端值，如发行融资导致的数万% 假信号）。
+    """
+    t0 = time.time()
+    try:
+        rows = _dc_pages("RPT_HOLDERNUMLATEST", "END_DATE", max_pages=14)
+        stock: dict[str, dict] = {}
+        for r in rows:
+            code = str(r.get("SECURITY_CODE", "")).zfill(6)
+            if not code or code in stock:
+                continue  # 报表已按报告期倒序，首见即该股最新一期
+            chg_pct = _f(r.get("HOLDER_NUM_RATIO"))
+            avg_cap = _f(r.get("AVG_MARKET_CAP"))
+            stock[code] = {
+                "d": _dstr(r.get("END_DATE")),
+                "n": str(r.get("SECURITY_NAME_ABBR", "")),
+                "num": int(_f(r.get("HOLDER_NUM")) or 0),
+                "chg_pct": _r2(chg_pct),
+                "chg_num": int(_f(r.get("HOLDER_NUM_CHANGE")) or 0),
+                "avg_shares": _r2(_f(r.get("AVG_HOLD_NUM"))),
+                "avg_mcap_wan": _r2(avg_cap / 1e4)
+                if avg_cap is not None else None,
+                "pre_d": _dstr(r.get("PRE_END_DATE")),
+                "notice_d": _dstr(r.get("HOLD_NOTICE_DATE")),
+                "conc": _conc_label(chg_pct),
+            }
+        if not stock:
+            raise RuntimeError("返回空")
+        elig = [c for c, v in stock.items()
+                if v["pre_d"] and v["num"] >= 1000
+                and v["chg_pct"] is not None and -90 <= v["chg_pct"] <= 900]
+
+        def brow(c: str) -> dict:
+            v = stock[c]
+            return {"c": c, "n": v["n"], "d": v["d"], "num": v["num"],
+                    "chg_pct": v["chg_pct"], "conc": v["conc"],
+                    "avg_shares": v["avg_shares"]}
+
+        board = {
+            "down": [brow(c) for c in
+                     sorted(elig, key=lambda c: stock[c]["chg_pct"])[:20]],
+            "up": [brow(c) for c in
+                   sorted(elig, key=lambda c: -stock[c]["chg_pct"])[:20]],
+        }
+        for v in stock.values():
+            v.pop("n", None)
+        return stock, board, _meta(
+            True, "东方财富数据中心（股东户数）", len(stock),
+            time.time() - t0,
+            "每股最新一期股东户数（公司披露口径，季频为主）；集中度"
+            "标签为本站按环比划分：≤-10% 明显集中 / -10%~-3% 趋于"
+            "集中 / -3%~3% 基本稳定 / 3%~10% 趋于分散 / >10% 明显"
+            "分散；户数减少不等于筹码真集中，仅作方向参考")
+    except Exception as e:  # noqa: BLE001
+        return {}, {}, _meta(False, "东方财富数据中心（股东户数）", 0,
+                             time.time() - t0, f"抓取失败：{str(e)[:80]}")
+
+
+# ---------------------------------------------------------------- 北向季度持股
+def _quarter_ends(today: date) -> list[date]:
+    """不晚于今天的季度末（0331/0630/0930/1231），倒序。"""
+    out = []
+    for y in (today.year, today.year - 1, today.year - 2):
+        for md in ("1231", "0930", "0630", "0331"):
+            d = date(y, int(md[:2]), int(md[2:]))
+            if d <= today:
+                out.append(d)
+    return out
+
+
+def _north_snapshot(qdate: date) -> dict[str, dict]:
+    """一个季度末的北向持股快照 {code6: 原始行}（官方季度口径）。
+
+    数据中心按 HOLD_DATE 过滤一次返回当日全部互联互通记录（约
+    6,000 行，含港股通 002/004 与空类型行），客户端只取 A 股口径：
+    MUTUAL_TYPE 001=沪股通 / 003=深股通 且 6 位 A 股代码（港股为
+    5 位代码，天然排除）。实测 2026-09-30：001 共 1,821 只、
+    003 共 2,132 只，与交易所季度披露口径一致。
+    """
+    rows = _dc_pages("RPT_MUTUAL_HOLD", "SECURITY_CODE", max_pages=14,
+                     filter_str=f"(HOLD_DATE='{qdate.isoformat()}')",
+                     sort_types=1)
+    out: dict[str, dict] = {}
+    for r in rows:
+        if str(r.get("MUTUAL_TYPE", "")) not in ("001", "003"):
+            continue
+        code = str(r.get("SECURITY_CODE", "")).strip()
+        if len(code) != 6 or not code.isdigit():
+            continue
+        if code[:2] not in ("60", "68", "00", "30"):
+            continue
+        out[code] = r
+    return out
+
+
+def fetch_north(today: date) -> tuple[dict, dict, dict]:
+    """北向季度持股（官方季度口径，禁止日频估算冒充）。
+
+    背景：2024-08-19 起北向个股持股改为季度披露（每季结束后第 5 个
+    港股通交易日公布季度末快照），日频个股持股已停发。本函数只取
+    最近两个有数据的季度末快照做对比。个股：{q 季度末,
+    shares_wan 持股数(万股), ratio 占 A 股总股本(%), free_ratio
+    占流通股(%), mcap_yi 持股市值(亿), prev_q 上一季度末,
+    prev_ratio 上季占比(%), chg_pp 占比变化(百分点), chg_shares_wan
+    持股数变化(万股), new_in 本季新进（上季无持股记录）}。
+    市场榜 board：{q, prev_q, add 占比提升 Top20, new 新进 Top10}。
+    """
+    t0 = time.time()
+    try:
+        snaps: list[tuple[date, dict]] = []
+        for qd in _quarter_ends(today):
+            snap = _north_snapshot(qd)
+            if len(snap) > 500:
+                snaps.append((qd, snap))
+            if len(snaps) >= 2:
+                break
+        if not snaps:
+            raise RuntimeError("最近季度末均未取到北向持股快照")
+        (q1, cur) = snaps[0]
+        q2, prev = snaps[1] if len(snaps) > 1 else (None, {})
+        stock: dict[str, dict] = {}
+        for code, r in cur.items():
+            ratio = _f(r.get("A_SHARES_RATIO"))
+            if ratio is None:
+                ratio = _f(r.get("HOLD_SHARES_RATIO"))
+            shares = _f(r.get("HOLD_SHARES"))
+            mcap = _f(r.get("HOLD_MARKET_CAP"))
+            ent = {
+                "q": q1.isoformat(),
+                "n": str(r.get("SECURITY_NAME", "")),
+                "shares_wan": _r2(shares / 1e4)
+                if shares is not None else None,
+                "ratio": _r2(ratio),
+                "free_ratio": _r2(_f(r.get("FREE_SHARES_RATIO"))),
+                "mcap_yi": _r2(mcap / 1e8) if mcap is not None else None,
+                "prev_q": q2.isoformat() if q2 else "",
+                "prev_ratio": None, "chg_pp": None,
+                "chg_shares_wan": None, "new_in": bool(q2) and code not in prev,
+            }
+            pr = prev.get(code)
+            if pr is not None:
+                pratio = _f(pr.get("A_SHARES_RATIO"))
+                if pratio is None:
+                    pratio = _f(pr.get("HOLD_SHARES_RATIO"))
+                pshares = _f(pr.get("HOLD_SHARES"))
+                ent["prev_ratio"] = _r2(pratio)
+                if ratio is not None and pratio is not None:
+                    ent["chg_pp"] = _r2(ratio - pratio)
+                if shares is not None and pshares is not None:
+                    ent["chg_shares_wan"] = _r2((shares - pshares) / 1e4)
+            stock[code] = ent
+        both = [c for c, v in stock.items() if v["chg_pp"] is not None]
+        add = [{"c": c, "n": stock[c]["n"], "ratio": stock[c]["ratio"],
+                "prev_ratio": stock[c]["prev_ratio"],
+                "chg_pp": stock[c]["chg_pp"],
+                "shares_wan": stock[c]["shares_wan"]}
+               for c in sorted(both, key=lambda c: -stock[c]["chg_pp"])[:20]]
+        newin = [{"c": c, "n": stock[c]["n"], "ratio": stock[c]["ratio"],
+                  "shares_wan": stock[c]["shares_wan"],
+                  "mcap_yi": stock[c]["mcap_yi"]}
+                 for c in sorted((c for c, v in stock.items() if v["new_in"]),
+                                 key=lambda c: -(stock[c]["ratio"] or 0))[:10]]
+        board = {"q": q1.isoformat(),
+                 "prev_q": q2.isoformat() if q2 else "",
+                 "add": add, "new": newin}
+        for v in stock.values():
+            v.pop("n", None)
+        return stock, board, _meta(
+            True, "东方财富数据中心（沪深港通持股）", len(stock),
+            time.time() - t0,
+            f"官方季度口径：2024-08 起北向个股持股仅季度披露，本表为"
+            f"最近两个季度末快照（{q1.isoformat()} 对比 "
+            f"{q2.isoformat() if q2 else '无上季'}）；占比为占 A 股"
+            f"总股本比例；不使用任何日频估算冒充季度口径")
+    except Exception as e:  # noqa: BLE001
+        return {}, {}, _meta(False, "东方财富数据中心（沪深港通持股）",
+                             0, time.time() - t0,
+                             f"抓取失败：{str(e)[:80]}")
 
 
 # ---------------------------------------------------------------- 调研
@@ -701,6 +914,104 @@ def _fmt_fbt(v) -> str:
         return ""
 
 
+def _zt_ecology(used: str, zt_rows: list, first: int,
+                groups: dict) -> dict:
+    """连板生态细口径（与梯队同源：东财 push2ex 四池，收盘口径）。
+
+    - 分层晋级率：昨日涨停池（prev 池，ylbc=昨日连板数）中各层今日
+      达到「昨层数+1 板及以上」的比例（层 1/2/3/4+）；
+    - 赚钱效应：昨日涨停股今日红盘率与平均涨幅；
+    - 断板反馈：昨日 ≥2 板、今日未涨停个股的今日平均涨幅与家数；
+    - 炸板率 5 日：近 5 个交易日逐日 炸板/(涨停+炸板)；
+    - 空间板分位：今日最高连板在近 20 个交易日最高连板样本中的分位；
+    - 梯队断层：2 板到最高板之间缺失的层数。
+    任一子项取不到只在 missing 里登记，不影响其余子项。
+    """
+    from app.sentiment import _fetch_pool
+
+    eco: dict = {"date": used, "missing": []}
+    used_d = date.fromisoformat(used)
+    today_map = {r["code"]: r for r in zt_rows}
+    # ---- 昨日池：分层晋级 / 红盘率 / 断板反馈 ----
+    try:
+        prev_rows, _tc = _fetch_pool("prev", used_d.strftime("%Y%m%d"))
+    except Exception:  # noqa: BLE001
+        prev_rows = []
+    if prev_rows:
+        tiers = []
+        for k, label in ((1, "1板"), (2, "2板"), (3, "3板"), (4, "4板+")):
+            grp = [r for r in prev_rows
+                   if (r["ylbc"] >= 4 if k == 4 else r["ylbc"] == k)]
+            prom = [r for r in grp
+                    if r["code"] in today_map
+                    and today_map[r["code"]]["lbc"] >= k + 1]
+            tiers.append({"from": label, "n": len(grp),
+                          "promoted": len(prom),
+                          "rate": _r2(len(prom) / len(grp) * 100)
+                          if grp else None})
+        eco["promote_tiers"] = tiers
+        chgs = [r["chg"] for r in prev_rows]
+        eco["prev_n"] = len(prev_rows)
+        eco["red_rate"] = _r2(sum(1 for x in chgs if x > 0)
+                              / len(chgs) * 100) if chgs else None
+        eco["prev_avg_chg"] = _r2(sum(chgs) / len(chgs)) if chgs else None
+        broken = [r for r in prev_rows
+                  if r["ylbc"] >= 2 and r["code"] not in today_map]
+        eco["broken"] = {"n": len(broken),
+                         "avg_chg": _r2(sum(r["chg"] for r in broken)
+                                        / len(broken)) if broken else None}
+    else:
+        eco["missing"].append("昨日涨停池未取到（晋级率/红盘率/断板反馈缺失）")
+    # ---- 近 20 交易日最高板序列 + 近 5 日炸板率 ----
+    heights: list[int] = []
+    zb_rates: list[dict] = []
+    d = used_d
+    scanned = 0
+    while len(heights) < 20 and scanned < 40:
+        ds = d.strftime("%Y%m%d")
+        if d == used_d:
+            rows_d = zt_rows
+        else:
+            rows_d, _tc2 = _fetch_pool("zt", ds)
+        if rows_d:
+            heights.append(max(int(r.get("lbc") or 1) for r in rows_d))
+            if len(zb_rates) < 5:
+                zb_rows, zb_tc = _fetch_pool("zb", ds)
+                zt_tc = len(rows_d)
+                zb_n = zb_tc if zb_tc is not None else len(zb_rows)
+                if zb_n is not None and (zt_tc + zb_n) > 0:
+                    zb_rates.append({
+                        "d": d.isoformat(),
+                        "rate": _r2(zb_n / (zt_tc + zb_n) * 100)})
+        d -= timedelta(days=1)
+        scanned += 1
+    if heights:
+        cur_h = heights[0]
+        eco["max_lbc"] = cur_h
+        eco["max_lbc_pct"] = _r2(sum(1 for h in heights if h <= cur_h)
+                                 / len(heights) * 100)
+        eco["height_sample"] = len(heights)
+    else:
+        eco["missing"].append("近 20 交易日最高板序列未取到（空间板分位缺失）")
+    if zb_rates:
+        eco["zb_rates"] = zb_rates
+        eco["zb_rate_5d_avg"] = _r2(sum(x["rate"] for x in zb_rates)
+                                    / len(zb_rates))
+    else:
+        eco["missing"].append("炸板池未取到（炸板率 5 日缺失）")
+    # ---- 梯队断层 ----
+    if heights:
+        present = set(groups.keys())
+        if first > 0:
+            present.add(1)
+        eco["gaps"] = [k for k in range(2, heights[0]) if k not in present]
+    eco["note"] = ("晋级率=昨 k 板今日达到 k+1 板及以上的比例；断板"
+                   "反馈=昨 ≥2 板今日未涨停股的今日平均涨幅；炸板率="
+                   "炸板/(涨停+炸板)；空间板分位=今日最高板在近 "
+                   f"{eco.get('height_sample', 20)} 个交易日最高板中的分位")
+    return eco
+
+
 def fetch_zt_ladder(today: date) -> tuple[dict, dict]:
     """连板梯队完整版（东财 push2ex 涨停池原始字段，日构建收盘口径）。
 
@@ -749,6 +1060,12 @@ def fetch_zt_ladder(today: date) -> tuple[dict, dict]:
         out = {"date": used, "total": len(rows), "first": first,
                "ladder": ladder,
                "reason_note": "涨停原因：zzshare 未取到，缺失"}
+        # 连板生态细口径（与梯队同源同页，不另起一套）：失败只丢细
+        # 口径本身，梯队照常返回；缺的子项在 ecology.missing 里标明。
+        try:
+            out["ecology"] = _zt_ecology(used, rows, first, groups)
+        except Exception as e:  # noqa: BLE001
+            out["ecology"] = {"missing": [f"细口径计算失败：{str(e)[:60]}"]}
         return out, _meta(True, "东方财富 push2ex（涨停池）", len(rows),
                           time.time() - t0, f"数据日 {used}，收盘口径")
     except Exception as e:  # noqa: BLE001
@@ -978,6 +1295,18 @@ def build_refdata(today: date | None = None) -> dict:
     for c, v in holdchg.items():
         slot(c)["holdchg"] = v
 
+    holders, holders_board, meta["holders"] = _guard(
+        "东方财富数据中心（股东户数）", lambda: fetch_holders(today), {}, {})
+    for c, v in holders.items():
+        slot(c)["holders"] = v
+    market["holders_board"] = holders_board
+
+    north, north_board, meta["north"] = _guard(
+        "东方财富数据中心（沪深港通持股）", lambda: fetch_north(today), {}, {})
+    for c, v in north.items():
+        slot(c)["north"] = v
+    market["north_board"] = north_board
+
     survey, survey_hot, meta["survey"] = _guard(
         "东方财富数据中心（机构调研）", lambda: fetch_survey(today), {}, [])
     for c, v in survey.items():
@@ -1082,7 +1411,8 @@ def stock_ref(symbol: str) -> dict | None:
     # 各小节来源字符串（前端逐节标注口径用，体积可忽略）
     meta = _REF_CACHE.get("meta") or {}
     out["_srcs"] = {k: (meta.get(k) or {}).get("src", "")
-                    for k in ("unlock", "holdchg", "survey", "forecast",
+                    for k in ("unlock", "holdchg", "holders", "north",
+                              "survey", "forecast",
                               "notice", "margin", "repurchase", "pledge",
                               "concepts")}
     return out
