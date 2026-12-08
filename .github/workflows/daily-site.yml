@@ -1,6 +1,10 @@
 name: daily-site
 
 # 每日收盘后构建手机网页版并发布到 GitHub Pages
+# 2026-12-08 起拆分并行：单体全量构建（5,407 只逐只分析 + 全量缠论精算）
+# 跑满 330 分钟被取消（run 46945558202），改为 12 分片 matrix 并行
+# （tools/shard_prepare.py 切名单，每片约 450 只）+ merge 汇总 job
+# （tools/merge_shards.py 重算全集产物）+ 汇总后统一部署。
 on:
   workflow_dispatch:
   schedule:
@@ -9,17 +13,71 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
+  shard:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    # 单片预估 45–70 分钟（逐股分析+基本面约 15–25 + 缠论精算约 20–30
+    # + 预热/ETF/公告等固定开销约 15–25），100 分钟为安全余量；
+    # 任一片失败则整班不部署、线上保持上一版。
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # chan.py 精算环境（全量缠论精算）：clone 官方仓库到固定目录、
+      # 建独立 venv、装与本地 chanpy venv 对齐的 akshare 版本，让
+      # app.chan_precision.chan_env_available() 在 Actions 里也能通过。
+      - name: Install chan.py engine (缠论精算)
+        run: |
+          git clone --depth 1 https://github.com/Vespa314/chan.py.git "${{ runner.temp }}/chanpy"
+          python -m venv "${{ runner.temp }}/chanpy/.venv"
+          "${{ runner.temp }}/chanpy/.venv/bin/pip" install --quiet akshare==1.20.73 matplotlib
+
+      # 切片：主板名单按文件顺序等分（改写工作区内的
+      # tools/mainboard_codes.txt 为本片），专区按代码取模分配，
+      # 名单写 shard_zone_codes.txt。只动工作区，不动仓库内容。
+      - name: Prepare shard (slice universes)
+        run: python tools/shard_prepare.py --shard ${{ matrix.shard }} --shards 12
+
+      - name: Build shard site (duowei-quant engine → site/)
+        env:
+          CHANPY_HOME: ${{ runner.temp }}/chanpy
+        run: python tools/build_site.py --out site --codes "$(cat shard_zone_codes.txt)"
+
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-shard-${{ matrix.shard }}
+          path: site
+          retention-days: 3
+
+  merge:
+    needs: shard
+    runs-on: ubuntu-latest
+    # 汇总为文件合并 + 少量全集重拉（龙虎榜/快照/全市场代码表），
+    # 预估 10–20 分钟，60 分钟为安全余量。
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -36,22 +94,14 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      # chan.py 精算环境（Top 100 缠论精算段）：clone 官方仓库到固定目录、
-      # 建独立 venv、装与本地 chanpy venv 对齐的 akshare 版本，让
-      # app.chan_precision.chan_env_available() 在 Actions 里也能通过。
-      # 本机干净目录演练（2026-12-02）：clone ~10s + venv/pip ~30s，
-      # chan_runner 对 600519 输出与本地冒烟逐项一致；Actions 上另加
-      # Top 100 精算约 5–8 分钟（4 进程并行），总新增约 8–12 分钟。
-      - name: Install chan.py engine (缠论精算)
-        run: |
-          git clone --depth 1 https://github.com/Vespa314/chan.py.git "${{ runner.temp }}/chanpy"
-          python -m venv "${{ runner.temp }}/chanpy/.venv"
-          "${{ runner.temp }}/chanpy/.venv/bin/pip" install --quiet akshare==1.20.73 matplotlib
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: site-shard-*
+          path: _shards
 
-      - name: Build site (duowei-quant engine → site/data.json + index.html)
-        env:
-          CHANPY_HOME: ${{ runner.temp }}/chanpy
-        run: python tools/build_site.py
+      - name: Merge shards (full-market products rebuilt here)
+        run: python tools/merge_shards.py --shards-dir _shards --out site --shards 12
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
