@@ -2012,13 +2012,392 @@ function drawChipsSide(res){
    mkline m1 硬顶 320 根 ≈ 1.3 个交易日；新浪分钟接口已失效），故用
    构建期已抓的真实 5 分钟 K 线（tf 的 m5，48 根/日）拼接，页面与
    报告均如实标注「5 分钟采样」。10 分钟由 5 分钟线两根合并（源数据
-   真实）。分钟 K 为腾讯 mkline 不复权口径，覆盖范围同原分时框：
-   主板综合 Top 100 ∪ 成交额 Top 50、专区综合 Top 50 ∪ 专区成交额 Top 50。 */
+   真实）。分钟 K 为腾讯 mkline 不复权口径；预生成覆盖为头部集
+   （主板综合 Top 100 ∪ 成交额 Top 50、专区同口径），其余个股在详情
+   页打开时经腾讯 ifzq 实时现拉（分时与分钟 K 同源），全市场可用。 */
 let TF = {data: null, missing: false};
 let KP = {mode: "day", minOpen: false};
 let curKind = null, IDXCUR = null;
 const TF_FAMILY = ["minute", "d5", "m5", "m10", "m30", "m60"];
 const DAILY_FAMILY = ["day", "week", "month", "year"];
+/* ---------- 分时/盘口判读全市场覆盖（前端现拉现算） ----------
+   静态 tf/<代码>.json 只预生成头部覆盖集（主板综合 Top100 ∪ 成交额
+   Top50、专区同口径）；不在覆盖集、或静态文件无 judge 段时，详情页
+   打开时经腾讯 ifzq 实时通道（minute/query + mkline，已实测返回
+   Access-Control-Allow-Origin: *，可跨域 fetch）现拉当日分钟线与
+   五档快照，在前端跑与构建侧 app/intraday_judge 完全同一套规则的
+   JS 移植（judgeMinuteJs / judgeBookJs：阈值、计分、结论带、理由
+   文案逐项对齐，仓库内有与 Python 版的等价性对照测试）。解析口径
+   与 tools/build_tf.py 的 _fetch_minute / _fetch_mkline 逐项对齐。
+   由此主板与非主板专区全部个股详情页都有分时图与判读框；拉不到
+   （网络失败 / 今日无分钟数据）如实标缺失，绝不用日线冒充分时。 */
+const TF_HOSTS = ["https://web.ifzq.gtimg.cn", "https://ifzq.gtimg.cn",
+                  "https://proxy.finance.qq.com/ifzqgtimg"];
+const TF_KEEP = {m5: 240, m15: 200, m30: 160, m60: 120};
+const JUDGE_MINUTE_NOTE = "规则判读：分时 = 腾讯 ifzq 当日分钟线，均价线为当日 VWAP（累计额/累计量）；量能结构阈值借鉴 MIT 开源技能 a-stock-analysis（modbender/skill-library）；收盘后为当日终盘判读。非投资建议。";
+const JUDGE_BOOK_NOTE = "规则判读：腾讯五档快照口径（非 Level-2 逐笔）；委比由五档挂单量自算；大单标记阈值 = 单档挂单 ≥1 万手。非投资建议。";
+function pyR(x, n){
+  /* Python round()（五成双）等价实现，保证与构建侧数值口径一致 */
+  const m = Math.pow(10, n), y = x * m, f = Math.floor(y), d = y - f;
+  let r;
+  if (d > 0.5) r = f + 1;
+  else if (d < 0.5) r = f;
+  else r = (Math.abs(f % 2) === 1) ? f + 1 : f;
+  return r / m;
+}
+function fnum(x){ const v = parseFloat(x); return isNaN(v) ? null : v; }
+function f1(x){ return pyR(x, 1).toFixed(1); }
+function f2(x){ return pyR(x, 2).toFixed(2); }
+function f1s(x){ const v = pyR(x, 1); return (v >= 0 ? "+" : "") + v.toFixed(1); }
+async function tfGetJson(path, params){
+  const qs = new URLSearchParams(params).toString();
+  for (const h of TF_HOSTS) {
+    try {
+      const r = await fetch(h + path + "?" + qs, {cache: "no-store"});
+      if (r.ok) return await r.json();
+    } catch (e) { /* 换下一入口 */ }
+  }
+  return null;
+}
+function tfSymbol(plain){
+  if (typeof cur === "string" && cur.slice(2) === plain) return cur;
+  const c = plain.charAt(0);
+  return (c === "6" || c === "9" ? "sh" : (c === "8" || c === "4" ? "bj" : "sz")) + plain;
+}
+function tfNowStr(){
+  const d = new Date(), p = n => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) +
+         " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+function tfParseMinute(d, symbol){
+  /* 与 build_tf._fetch_minute 逐项对齐：行 = "HHMM 价格 累计量 累计额"，
+     量差分为每分钟量，均价线 = 累计额 / (累计量 × 100)，带 sanity 兜底 */
+  const node = (d && d.data && d.data[symbol]) || {};
+  const rows = (node.data && node.data.data) || [];
+  if (!rows.length) return null;
+  const qt = (node.qt && node.qt[symbol]) || [];
+  let prev = null;
+  if (qt.length > 4 && qt[4]) { const p = parseFloat(qt[4]); if (!isNaN(p)) prev = p; }
+  const t = [], c = [], v = [], a = [];
+  let cumPrev = 0;
+  for (const row of rows) {
+    const parts = String(row).trim().split(/\s+/);
+    if (parts.length < 3) continue;
+    const price = parseFloat(parts[1]), cum = parseFloat(parts[2]);
+    if (isNaN(price) || isNaN(cum)) continue;
+    const hhmm = parts[0].padStart(4, "0");
+    t.push(hhmm.slice(0, 2) + ":" + hhmm.slice(2));
+    c.push(pyR(price, 2));
+    v.push(Math.trunc(Math.max(cum - cumPrev, 0)));
+    cumPrev = cum;
+    let avg = price;
+    if (parts.length >= 4 && cum > 0) {
+      const cand = parseFloat(parts[3]) / (cum * 100);
+      if (!isNaN(cand) && 0.5 * price <= cand && cand <= 2.0 * price) avg = cand;
+    }
+    a.push(pyR(avg, 3));
+  }
+  if (!t.length) return null;
+  return {t, c, v, a, prev, _qt: qt};
+}
+function tfParseMkline(d, symbol, per){
+  /* 与 build_tf._fetch_mkline 对齐：[YYYYMMDDHHmm, 开, 收, 高, 低, 量] */
+  const node = (d && d.data && d.data[symbol]) || {};
+  let rows = node[per] || [];
+  if (!rows.length) return null;
+  rows = rows.slice(-TF_KEEP[per]);
+  const out = {d: [], o: [], h: [], l: [], c: [], v: []};
+  for (const r of rows) {
+    try {
+      const ts = String(r[0]);
+      out.d.push(ts.slice(4, 6) + "-" + ts.slice(6, 8) + " " +
+                 ts.slice(8, 10) + ":" + ts.slice(10, 12));
+      out.o.push(pyR(parseFloat(r[1]), 2));
+      out.c.push(pyR(parseFloat(r[2]), 2));
+      out.h.push(pyR(parseFloat(r[3]), 2));
+      out.l.push(pyR(parseFloat(r[4]), 2));
+      out.v.push(Math.trunc(parseFloat(r[5])));
+    } catch (e) { /* 跳过坏行 */ }
+  }
+  return out.d.length ? out : null;
+}
+function judgeVerdict(score, bands, dflt){
+  for (const [lo, label] of bands) if (score >= lo) return label;
+  return dflt;
+}
+function judgeMinuteJs(minute){
+  /* app.intraday_judge.judge_minute 的逐项等价移植（−9 ~ +9） */
+  if (!minute || !minute.c)
+    return {available: false, note: JUDGE_MINUTE_NOTE, missing: "分时数据缺失"};
+  const c = minute.c, v = minute.v || [], a = minute.a || [], prev = minute.prev;
+  if (c.length < 30)
+    return {available: false, note: JUDGE_MINUTE_NOTE,
+            missing: "分时点数不足（" + c.length + " 点），不判读"};
+  const items = [];
+  let score = 0;
+  /* 1. 均价线时间占比 */
+  if (a.length === c.length && a.every(x => x && x > 0)) {
+    let aboveN = 0;
+    for (let i = 0; i < c.length; i++) if (c[i] >= a[i]) aboveN++;
+    const above = aboveN / c.length * 100;
+    let sc;
+    if (above >= 70) sc = 2;
+    else if (above >= 50) sc = 1;
+    else if (above >= 30) sc = -1;
+    else sc = -2;
+    score += sc;
+    items.push({name: "均价线时间占比", score: sc,
+      text: "全天 " + String(pyR(above, 0)) + "% 的分钟收于均价线上方" +
+        (sc > 0 ? "，多头掌控时间占优"
+          : (sc === -1 && above >= 30 ? "，均价线上下拉锯"
+                                     : "，价格多在均价线下方运行"))});
+  } else {
+    items.push({name: "均价线时间占比", score: null,
+                text: "均价线数据缺失，该项不计分"});
+  }
+  /* 2. 量价配合 */
+  let upV = 0, upN = 0, dnV = 0, dnN = 0;
+  for (let i = 1; i < c.length; i++) {
+    const vi = i < v.length ? v[i] : 0;
+    if (c[i] > c[i - 1]) { upV += vi; upN++; }
+    else if (c[i] < c[i - 1]) { dnV += vi; dnN++; }
+  }
+  if (upN >= 10 && dnN >= 10 && dnV > 0) {
+    const ratio = (upV / upN) / (dnV / dnN);
+    let sc;
+    if (ratio >= 1.15) sc = 2;
+    else if (ratio >= 0.90) sc = 0;
+    else sc = -2;
+    score += sc;
+    items.push({name: "量价配合", score: sc,
+      text: "上涨分钟平均量是下跌分钟的 " + f2(ratio) + " 倍" +
+        (sc > 0 ? "，涨时放量、跌时缩量"
+          : (sc === 0 ? "，量价大体均衡" : "，涨时缩量、跌时放量"))});
+  } else {
+    items.push({name: "量价配合", score: null,
+                text: "涨跌分钟样本不足，该项不计分（缺失）"});
+  }
+  /* 3. 高点回落 */
+  const last = c[c.length - 1];
+  const hi = Math.max.apply(null, c);
+  const base = prev ? prev : c[0];
+  if (base > 0) {
+    const dd = (hi - last) / base * 100;
+    let sc;
+    if (dd <= 0.5) sc = 1;
+    else if (dd <= 1.5) sc = 0;
+    else if (dd <= 3) sc = -1;
+    else sc = -2;
+    score += sc;
+    items.push({name: "高点回落", score: sc,
+      text: "最新价距日内高点回落 " + f2(dd) + "%" +
+        (sc > 0 ? "，高位坚挺"
+          : (sc === 0 ? "，回落幅度温和" : "，高点回落明显"))});
+  }
+  /* 4. 现价相对均价线（源算法无缺失分支：均价线不可用时整项不出现） */
+  if (a.length === c.length && a[a.length - 1] && a[a.length - 1] > 0) {
+    const dev = (last - a[a.length - 1]) / a[a.length - 1] * 100;
+    let sc;
+    if (dev >= 0.5) sc = 2;
+    else if (dev >= 0) sc = 1;
+    else if (dev >= -0.5) sc = -1;
+    else sc = -2;
+    score += sc;
+    items.push({name: "现价 vs 均价线", score: sc,
+      text: "最新价" + (dev >= 0 ? "高于" : "低于") + "均价线 " +
+            f2(Math.abs(dev)) + "%"});
+  }
+  /* 5. 量能结构（早盘/尾盘成交占比阈值借鉴 a-stock-analysis，MIT） */
+  const t = minute.t || [];
+  const totalV = v.length ? v.reduce((s, x) => s + x, 0) : 0;
+  if (totalV > 0 && t.length === c.length && v.length === c.length) {
+    let early = 0, tail = 0;
+    const tailIdx = [];
+    for (let i = 0; i < c.length; i++) {
+      if (t[i] <= "10:00") early += v[i];
+      if (t[i] >= "14:30") { tailIdx.push(i); tail += v[i]; }
+    }
+    const eShare = early / totalV * 100, tShare = tail / totalV * 100;
+    let tailDir = 0;
+    if (tailIdx.length) {
+      const d = c[tailIdx[tailIdx.length - 1]] - c[tailIdx[0]];
+      tailDir = d > 0 ? 1 : (d < 0 ? -1 : 0);
+    }
+    let sc, word;
+    if (tShare > 25 && tailDir !== 0) {
+      sc = tailDir;
+      word = tailDir > 0 ? "尾盘抢筹" : "尾盘出货异动";
+    } else if (eShare > 30) {
+      sc = 1;
+      word = eShare > 40 ? "早盘强势介入" : "早盘抢筹";
+    } else {
+      sc = 0;
+      word = "量能结构无显著异动";
+    }
+    score += sc;
+    let mi = 0;
+    for (let i = 1; i < v.length; i++) if (v[i] > v[mi]) mi = i;
+    items.push({name: "量能结构", score: sc,
+      text: "早盘30分成交占比 " + String(pyR(eShare, 0)) + "%、尾盘30分占比 " +
+            String(pyR(tShare, 0)) + "%，" + word + "；全天最大放量分钟 " +
+            t[mi] + "（占 " + f1(v[mi] / totalV * 100) + "%）"});
+  } else {
+    items.push({name: "量能结构", score: null,
+                text: "分钟量/时间轴缺失，该项不计分"});
+  }
+  const verdict = judgeVerdict(score,
+    [[4, "强势运行"], [2, "偏强"], [-1, "震荡中性"], [-3, "偏弱"]], "弱势运行");
+  let pos = null, neg = null;
+  for (const it of items) {
+    if (it.score && it.score > 0 && (!pos || it.score > pos.score)) pos = it;
+    if (it.score && it.score < 0 && (!neg || it.score < neg.score)) neg = it;
+  }
+  const bits = [verdict];
+  if (pos) bits.push(pos.text);
+  if (neg) bits.push(neg.text);
+  return {available: true, score, max: 9, verdict,
+          conclusion: bits.join("；"), items, note: JUDGE_MINUTE_NOTE,
+          points: c.length};
+}
+function judgeBookJs(qt){
+  /* app.intraday_judge.judge_book 的逐项等价移植（−7 ~ +7） */
+  if (!qt || qt.length < 51)
+    return {available: false, note: JUDGE_BOOK_NOTE, missing: "盘口快照缺失"};
+  const now = fnum(qt[3]);
+  if (!now || now <= 0)
+    return {available: false, note: JUDGE_BOOK_NOTE,
+            missing: "无现价（停牌或未开盘），盘口不判读"};
+  const bids = [], asks = [];
+  for (let i = 0; i < 5; i++) {
+    bids.push([fnum(qt[9 + 2 * i]), fnum(qt[10 + 2 * i])]);
+    asks.push([fnum(qt[19 + 2 * i]), fnum(qt[20 + 2 * i])]);
+  }
+  const bidVol = bids.reduce((s, b) => s + (b[1] ? b[1] : 0), 0);
+  const askVol = asks.reduce((s, b) => s + (b[1] ? b[1] : 0), 0);
+  if (bidVol + askVol <= 0)
+    return {available: false, note: JUDGE_BOOK_NOTE,
+            missing: "五档挂单为空，盘口不判读"};
+  const pct = fnum(qt[32]), high = fnum(qt[33]), low = fnum(qt[34]);
+  const turn = fnum(qt[38]), vr = fnum(qt[49]);
+  const items = [];
+  let score = 0;
+  /* 1. 委比（五档自算标准式；加权委比只作参考附理由，不计分） */
+  const wb = (bidVol - askVol) / (bidVol + askVol) * 100;
+  let sc;
+  if (wb >= 30) sc = 2;
+  else if (wb >= 10) sc = 1;
+  else if (wb > -10) sc = 0;
+  else if (wb > -30) sc = -1;
+  else sc = -2;
+  score += sc;
+  const W = [5, 4, 3, 2, 1];
+  let wNum = 0, wDen = 0;
+  for (let i = 0; i < 5; i++) {
+    wNum += W[i] * (bids[i][1] || 0) - W[i] * (asks[i][1] || 0);
+    wDen += W[i] * (bids[i][1] || 0) + W[i] * (asks[i][1] || 0);
+  }
+  const wwb = wDen > 0 ? wNum / wDen * 100 : 0.0;
+  items.push({name: "委比", score: sc,
+    text: "委比 " + f1s(wb) + "%（买盘 " + Math.trunc(bidVol) + " 手 / 卖盘 " +
+          Math.trunc(askVol) + " 手；五档加权委比 " + f1s(wwb) + "%）" +
+          (sc > 0 ? "，买盘明显占优"
+            : (sc === 0 ? "，买卖盘大体均衡" : "，卖盘明显占优"))});
+  /* 2. 买一/卖一量比 + 大单标记（阈值 ≥1 万手为本站自定规则） */
+  const b1v = bids[0][1] || 0, a1v = asks[0][1] || 0;
+  let r = null;
+  if (a1v > 0) {
+    r = b1v / a1v;
+    if (r >= 2) sc = 2;
+    else if (r >= 1.2) sc = 1;
+    else if (r >= 0.8) sc = 0;
+    else if (r >= 0.5) sc = -1;
+    else sc = -2;
+  } else {
+    sc = 2; /* 卖一无挂单（如涨停封板） */
+  }
+  score += sc;
+  const flags = [];
+  if (a1v >= 10000) flags.push("卖一挂单 " + Math.trunc(a1v) + " 手 ≥1 万手，大单压盘");
+  if (b1v >= 10000) flags.push("买一挂单 " + Math.trunc(b1v) + " 手 ≥1 万手，大单托盘");
+  items.push({name: "买一/卖一量比", score: sc,
+    text: "买一 " + Math.trunc(b1v) + " 手 / 卖一 " + Math.trunc(a1v) + " 手" +
+          (r !== null ? "，量比 " + f2(r) : "，卖一无挂单") +
+          (flags.length ? "；" + flags.join("；") : "")});
+  /* 3. 日内位置 */
+  if (high && low && high > low) {
+    const pos = (now - low) / (high - low);
+    if (pos >= 0.8) sc = 1;
+    else if (pos <= 0.2) sc = -1;
+    else sc = 0;
+    score += sc;
+    items.push({name: "日内位置", score: sc,
+      text: "现价位于当日高低区间分位 " + f2(pos) +
+            (pos >= 0.8 ? "，高位区" : (pos <= 0.2 ? "，低位区" : "，中段"))});
+  } else {
+    items.push({name: "日内位置", score: null,
+                text: "当日高低价缺失，该项不计分"});
+  }
+  /* 4. 量比/换手 */
+  if (vr !== null) {
+    let desc;
+    if (vr >= 2 && pct !== null && pct > 0) { sc = 1; desc = "放量上攻"; }
+    else if (vr >= 2 && pct !== null && pct < 0) { sc = -1; desc = "放量下跌"; }
+    else if (vr < 0.7) { sc = 0; desc = "量能萎缩"; }
+    else { sc = 0; desc = "量能平稳"; }
+    score += sc;
+    items.push({name: "量比/换手", score: sc,
+      text: "量比 " + f2(vr) + "，" + desc +
+            (turn !== null ? "；换手率 " + f2(turn) + "%" : "")});
+  } else {
+    items.push({name: "量比/换手", score: null,
+      text: "量比缺失，该项不计分" +
+            (turn !== null ? "；换手率 " + f2(turn) + "%" : "")});
+  }
+  const verdict = judgeVerdict(score,
+    [[3, "买盘主导"], [1, "买盘略占优"], [0, "多空均衡"], [-2, "卖盘略占优"]],
+    "卖盘主导");
+  return {available: true, score, max: 7, verdict, conclusion: verdict,
+          items, note: JUDGE_BOOK_NOTE, weibi: pyR(wb, 1),
+          book: {bids: bids.map(([p, vv]) => [p, vv ? Math.trunc(vv) : 0]),
+                 asks: asks.map(([p, vv]) => [p, vv ? Math.trunc(vv) : 0])}};
+}
+async function tfLiveFetch(plain, needChart){
+  /* 现拉现算：与 build_tf.fetch_tf 同构（分时 + 四档分钟 K），判读在
+     本地以同一算法计算；judge 的 generated_at = 本次拉取时刻。 */
+  const symbol = tfSymbol(plain);
+  const rec = {code: plain, symbol,
+               src: "腾讯 ifzq 分钟线：分时=minute/query，分钟K=mkline（不复权）"};
+  const md = await tfGetJson("/appstock/app/minute/query", {code: symbol});
+  const minute = tfParseMinute(md, symbol);
+  if (minute) rec.minute = minute;
+  if (needChart) {
+    const ks = await Promise.all(["m5", "m15", "m30", "m60"].map(async per => {
+      const kd = await tfGetJson("/appstock/app/kline/mkline",
+                                 {param: symbol + "," + per + ",,320"});
+      return [per, tfParseMkline(kd, symbol, per)];
+    }));
+    for (const [per, k] of ks) if (k) rec[per] = k;
+  }
+  if (!rec.minute && !rec.m5 && !rec.m15 && !rec.m30 && !rec.m60) return null;
+  let qt = null;
+  if (rec.minute) { qt = rec.minute._qt || null; delete rec.minute._qt; }
+  const now = tfNowStr();
+  const caliber = "详情页打开时经腾讯 ifzq 实时现拉现算（当日分钟线 + 五档快照，与预生成同一判读规则）；收盘后为当日终盘判读";
+  try {
+    rec.judge = {minute: judgeMinuteJs(rec.minute || null),
+                 book: judgeBookJs(qt),
+                 generated_at: now, caliber};
+  } catch (e) {
+    rec.judge = {minute: {available: false,
+                          missing: "判读计算异常：" + String(e).slice(0, 60)},
+                 book: {available: false,
+                        missing: "判读计算异常：" + String(e).slice(0, 60)},
+                 generated_at: now, caliber};
+  }
+  rec.generated_at = now;
+  rec.live = true;
+  return rec;
+}
 async function loadTf(plain){
   TF = {data: null, missing: false};
   try {
@@ -2026,6 +2405,19 @@ async function loadTf(plain){
     if (!r.ok) throw new Error("http " + r.status);
     TF.data = await r.json();
   } catch (e) { TF.missing = true; }
+  if (TF.missing || !(TF.data && TF.data.judge)) {
+    /* 静态预生成未覆盖或无判读段 → 现拉现算补齐（全市场覆盖）。
+       切换股票后回来的迟到结果不覆盖当前股（按 cur 校验）。 */
+    const live = await tfLiveFetch(plain, TF.missing);
+    if (live && typeof cur === "string" && cur.slice(2) === plain) {
+      if (TF.missing || !TF.data) {
+        TF.data = live;
+        TF.missing = false;
+      } else if (!TF.data.judge) {
+        TF.data.judge = live.judge;
+      }
+    }
+  }
   renderJudge();
   if (curKind === "stock" && curData) {
     renderPerBar();
@@ -2172,13 +2564,13 @@ function renderKChart(){
       ? "手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收；滚轮 / 双指 / ＋－缩放、◀ ▶ 平移、复位回全程，右侧筹码峰固定并排、按当前可见区间实时重算。"
       : "周/月/年线由日线在前端聚合；缩放/平移同日线，右侧筹码峰按当前可见区间的日线数据实时重算。副图指标仅日线周期可用。";
   } else if (KP.mode === "minute") {
-    if (TF.missing) { if (info) info.innerHTML = "该股不在分时覆盖范围（主板综合 Top 100 ∪ 成交额 Top 50 / 非主板综合 Top 50 ∪ 专区成交额 Top 50）。"; }
+    if (TF.missing) { if (info) info.innerHTML = "分时数据未取到：站内预生成与腾讯 ifzq 实时通道均未取到（网络异常或该股今日无分钟数据）。"; }
     else if (!TF.data) { if (info) info.innerHTML = "分时数据加载中…"; }
     else if (TF.data.minute) setupTfLine(cv, TF.data.minute, info, i => syncTfSubs(i));
     else if (info) info.innerHTML = "分时数据缺失。";
-    if (note) note.textContent = `分时 = 当日分钟线（腾讯 ifzq minute/query）+ 均价线（金线，当日累计成交额 ÷ 累计成交量${TF.data && TF.data.minute && !Array.isArray(TF.data.minute.a) ? "；本份数据无累计额字段，均价以每分钟价 × 量累计近似" : ""}）+ 成交量柱；随盘中快照约 1 分钟更新，数据时间 ${TF.data && TF.data.generated_at ? TF.data.generated_at : "—"}。筹码峰为日线口径，分时/分钟周期不显示。`;
+    if (note) note.textContent = `分时 = 当日分钟线（腾讯 ifzq minute/query）+ 均价线（金线，当日累计成交额 ÷ 累计成交量${TF.data && TF.data.minute && !Array.isArray(TF.data.minute.a) ? "；本份数据无累计额字段，均价以每分钟价 × 量累计近似" : ""}）+ 成交量柱；${TF.data && TF.data.live ? "详情页打开时经腾讯 ifzq 实时拉取" : "随盘中快照约 1 分钟更新"}，数据时间 ${TF.data && TF.data.generated_at ? TF.data.generated_at : "—"}。筹码峰为日线口径，分时/分钟周期不显示。`;
   } else if (KP.mode === "d5") {
-    if (TF.missing) { if (info) info.innerHTML = "该股不在分时覆盖范围（同分时）。"; }
+    if (TF.missing) { if (info) info.innerHTML = "五日数据未取到（站内预生成与腾讯实时通道均无数据）。"; }
     else if (!TF.data) { if (info) info.innerHTML = "五日数据加载中…"; }
     else {
       const d5 = fiveDayData();
@@ -2187,7 +2579,7 @@ function renderKChart(){
     }
     if (note) note.textContent = "五日 = 近 5 个交易日分钟线拼接。免费源逐分钟 5 日数据不可得（腾讯 m1 硬顶 320 根 ≈ 1.3 日），此处用真实 5 分钟 K 线（48 根/日）拼接，采样粒度 5 分钟，如实标注。";
   } else {
-    if (TF.missing) { if (info) info.innerHTML = "该股不在分钟线覆盖范围（同分时）。"; }
+    if (TF.missing) { if (info) info.innerHTML = "分钟线未取到（站内预生成与腾讯实时通道均无数据）。"; }
     else if (!TF.data) { if (info) info.innerHTML = "分钟数据加载中…"; }
     else {
       const series = KP.mode === "m10"
@@ -2441,16 +2833,18 @@ function tplanHtml(s){
     <div class="kv"><span class="k">盈亏比</span><span class="val">${tp.rr == null ? "—（要素缺失或目标已被现价达到，不计算）" : fmt(tp.rr)}${tp.rr_note ? `<span style="font-size:12px;color:${tp.rr != null && tp.rr < 2 ? "#ef5350" : "#8b96a5"}"> · ${escT(tp.rr_note)}</span>` : ""}</span></div>
     <div class="muted" style="margin-top:4px;line-height:1.6">${escT(tp.rule || "")}。${escT(tp.note || "")}</div></div>`;
 }
-/* 分时·盘口判读（规则打分）：数据来自 tf/<代码>.json 的 judge 段
-   （app.intraday_judge，tf 生成时以当日分钟线 + 腾讯五档快照计算，
-   随盘中快照链约 1 分钟刷新，收盘后为终盘判读）。不在分时覆盖
-   范围的股票如实显示缺失，不用日线冒充。 */
+/* 分时·盘口判读（规则打分）：全市场覆盖。头部集的数据来自
+   tf/<代码>.json 的 judge 段（app.intraday_judge，tf 生成时以当日
+   分钟线 + 腾讯五档快照计算，随盘中快照链约 1 分钟刷新）；其余
+   个股（及静态文件无 judge 段时）由详情页打开时经腾讯 ifzq 实时
+   现拉现算（judgeMinuteJs / judgeBookJs，同一套规则）。收盘后为
+   终盘判读。两条通道都取不到时如实显示缺失，不用日线冒充。 */
 function judgeHtml(){
   const head = `<div class="box"><h3>分时 · 盘口判读（规则打分）</h3>`;
-  if (TF.missing) return head + `<div class="muted">判读缺失：该股不在分时覆盖范围（主板综合评分 Top100 ∪ 成交额 Top50、专区同口径），无分时/盘口数据可判读。</div></div>`;
+  if (TF.missing) return head + `<div class="muted">判读缺失：站内预生成分时与腾讯 ifzq 实时现算均未取到数据（网络异常，或该股今日无分钟数据），不用日线冒充分时。</div></div>`;
   if (!TF.data) return head + `<div class="muted">分时数据加载中…</div></div>`;
   const j = TF.data.judge;
-  if (!j) return head + `<div class="muted">判读缺失（旧版分时数据未生成判读，随下一次快照刷新补齐）。</div></div>`;
+  if (!j) return head + `<div class="muted">判读缺失：实时现算未取到数据（腾讯 ifzq 通道失败或该股今日无分钟数据），站内预生成数据亦未含判读段。</div></div>`;
   const scCol = v => v > 0 ? "#ef5350" : (v < 0 ? "#26a69a" : "#f0b90b");
   const sec = (title, g) => {
     if (!g || !g.available) return `<div style="margin-top:10px"><b>${title}</b><div class="muted" style="margin-top:2px">${escT((g && g.missing) || "数据缺失")}</div></div>`;
@@ -3166,7 +3560,7 @@ async function loadMainIndex(first){
     switchView("home");
   }
   $("#foot").innerHTML = `数据为当日收盘后静态快照，非实时行情 · 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法六十五式/资金综合评分 + 情绪/外围/板块决策（板块与强势股均可点开看数据）/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板综合 Top 50 ∪ 专区成交额 Top 50）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线；分时图下方同样可叠加 MACD/KDJ/RSI 副图，最多 4 个）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金/筹码等个股概念如实标不适用）/ 分类榜单独立页签（每类 Top 10，分组平铺选择）/ 盘中资金情绪精简版（指数/宽度/涨跌停/板块资金/封单榜 Top 10/成交额 Top 10）/ ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 10 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（六十五式白话卡 + 综合分构成公示）· 非主板（底部导航最后一栏，独立页签）：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析与同套榜单，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 3 秒刷新（失败回落快照，收盘后为收盘价）· ROUND7 新增：个股参考数据区（限售解禁含大额解禁风险提示/股东增减持/机构调研/盈利预测（标注机构预测非公司承诺）/融资融券/公司回购/股权质押/所属概念，均标来源、缺失标暂无数据，与基本面同区）+ 总览参考数据区（融资余额走势（交易所官方，沪深京合计）/连板梯队（首封/末封/炸板/封单额/换手/近N日涨停统计，涨停原因来自 zzshare 盘后归因、取不到标缺失）/到期分格（解禁与业绩预告披露按今日/明日/3天内/本周内分格）/概念板块榜（与行业口径并列不混）/机构调研热度/解禁日历/高质押榜/个股热度榜（东财人气榜）/金十宏观历史最近公布；券商金股无免费稳定源，未接入并如实标注；增减持为东财董监高口径（重要股东口径免费源未找到，页面已标注））· 侦察整合轮新增：个股股东户数/筹码集中度（详情页 + 户数骤降/骤增榜，集中度标签为本站按环比划分）/ 北向季度持股（官方季度口径，2024-08 起仅季度披露，详情页 + 增仓/新进榜，不用日频估算）/ 连板生态细口径（分层晋级率/昨日涨停红盘率/断板反馈/炸板率 5 日/空间板分位/梯队断层，与梯队同源同页）/ 行业轮动评分 + 风格温度计（总览，评分方法在板块内公示）/ 战法库扩至六十五式（每式白话卡，胜率为历史样本统计不代表未来）· 情绪页（独立页签）：短线情绪温度计（固定阈值打分：涨停档/连板档/炸板反向档，五阶段，页面明示「情绪状态描述，非择时信号」；赚钱效应细分含晋级率分档/昨涨停溢价/高位断板/昨炸板今表现，连板天梯）+ 中长期估值（股债性价比 ERP=100÷中证全指滚动PE−10年国债收益率，分位靠逐日积累、不足标积累中；宽基 PE/PB 全历史分位为乐咕月频口径）+ 简化恐贪（QVIX 近3年分位反向/融资买入占比/创新高占比，分位不足的维度只展示不计入合成）+ 题材计票与集中度 HHI（zzshare 板块归因，缺失降级行业计票）/ 龙虎榜净买额 / 两融余额 5 日变化；温度历史与条件收益回溯自上线日起逐日积累 · 实战判读轮新增：个股详情「交易计划（大阳线锚点）」卡（「单阳不破」口径：近60日最近一根涨幅≥7%+量比≥1.5 的大阳线定锚，三档参考位 = 开盘价/实体一半（开+收）/2/收盘价，止损 = 锚点日低点（跌破改近10日低点），止盈 = 近20日高点×1.02，盈亏比 <2 标不达标（参考 StockDecision 规范门槛）；无锚点如实显示暂无锚点）+「分时·盘口判读」卡（规则打分：分时五项 = 均价线时间占比/量价配合/高点回落/现价 vs 均价线/量能结构（早尾盘成交占比阈值借鉴 MIT 开源技能 a-stock-analysis），盘口四项 = 委比（五档自算，附加权委比）/买一卖一量比（单档 ≥1 万手标大单）/日内位置/量比换手；覆盖同分时范围（Top100∪成交额Top50），随盘中快照约 1 分钟刷新、收盘后为终盘判读，腾讯五档快照口径非 Level-2）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法六十五式/资金综合评分 + 情绪/外围/板块决策（板块与强势股均可点开看数据）/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；预生成覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板综合 Top 50 ∪ 专区成交额 Top 50，其余个股详情页打开时经腾讯 ifzq 实时现拉，全市场可用）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线；分时图下方同样可叠加 MACD/KDJ/RSI 副图，最多 4 个）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金/筹码等个股概念如实标不适用）/ 分类榜单独立页签（每类 Top 10，分组平铺选择）/ 盘中资金情绪精简版（指数/宽度/涨跌停/板块资金/封单榜 Top 10/成交额 Top 10）/ ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 10 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（六十五式白话卡 + 综合分构成公示）· 非主板（底部导航最后一栏，独立页签）：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析与同套榜单，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 3 秒刷新（失败回落快照，收盘后为收盘价）· ROUND7 新增：个股参考数据区（限售解禁含大额解禁风险提示/股东增减持/机构调研/盈利预测（标注机构预测非公司承诺）/融资融券/公司回购/股权质押/所属概念，均标来源、缺失标暂无数据，与基本面同区）+ 总览参考数据区（融资余额走势（交易所官方，沪深京合计）/连板梯队（首封/末封/炸板/封单额/换手/近N日涨停统计，涨停原因来自 zzshare 盘后归因、取不到标缺失）/到期分格（解禁与业绩预告披露按今日/明日/3天内/本周内分格）/概念板块榜（与行业口径并列不混）/机构调研热度/解禁日历/高质押榜/个股热度榜（东财人气榜）/金十宏观历史最近公布；券商金股无免费稳定源，未接入并如实标注；增减持为东财董监高口径（重要股东口径免费源未找到，页面已标注））· 侦察整合轮新增：个股股东户数/筹码集中度（详情页 + 户数骤降/骤增榜，集中度标签为本站按环比划分）/ 北向季度持股（官方季度口径，2024-08 起仅季度披露，详情页 + 增仓/新进榜，不用日频估算）/ 连板生态细口径（分层晋级率/昨日涨停红盘率/断板反馈/炸板率 5 日/空间板分位/梯队断层，与梯队同源同页）/ 行业轮动评分 + 风格温度计（总览，评分方法在板块内公示）/ 战法库扩至六十五式（每式白话卡，胜率为历史样本统计不代表未来）· 情绪页（独立页签）：短线情绪温度计（固定阈值打分：涨停档/连板档/炸板反向档，五阶段，页面明示「情绪状态描述，非择时信号」；赚钱效应细分含晋级率分档/昨涨停溢价/高位断板/昨炸板今表现，连板天梯）+ 中长期估值（股债性价比 ERP=100÷中证全指滚动PE−10年国债收益率，分位靠逐日积累、不足标积累中；宽基 PE/PB 全历史分位为乐咕月频口径）+ 简化恐贪（QVIX 近3年分位反向/融资买入占比/创新高占比，分位不足的维度只展示不计入合成）+ 题材计票与集中度 HHI（zzshare 板块归因，缺失降级行业计票）/ 龙虎榜净买额 / 两融余额 5 日变化；温度历史与条件收益回溯自上线日起逐日积累 · 实战判读轮新增：个股详情「交易计划（大阳线锚点）」卡（「单阳不破」口径：近60日最近一根涨幅≥7%+量比≥1.5 的大阳线定锚，三档参考位 = 开盘价/实体一半（开+收）/2/收盘价，止损 = 锚点日低点（跌破改近10日低点），止盈 = 近20日高点×1.02，盈亏比 <2 标不达标（参考 StockDecision 规范门槛）；无锚点如实显示暂无锚点）+「分时·盘口判读」卡（规则打分：分时五项 = 均价线时间占比/量价配合/高点回落/现价 vs 均价线/量能结构（早尾盘成交占比阈值借鉴 MIT 开源技能 a-stock-analysis），盘口四项 = 委比（五档自算，附加权委比）/买一卖一量比（单档 ≥1 万手标大单）/日内位置/量比换手；全市场覆盖：头部集随盘中快照约 1 分钟刷新，其余个股打开详情时经腾讯 ifzq 实时现拉现算（同一判读规则）、收盘后为终盘判读，腾讯五档快照口径非 Level-2）· 仅供研究，不构成投资建议`;
 }
 
 /* ---------- 全站一键刷新（侧边悬浮按钮）：重拉最新已发布数据 ----------
