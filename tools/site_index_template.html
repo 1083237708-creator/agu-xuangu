@@ -209,6 +209,87 @@
     .view.on{animation:none} #refreshBtn:active{transform:none}
   }
 </style>
+<style>
+  /* 工作台对齐装饰层（2026-12-09）：向 A股量化工作台现行样式看齐——终端网格/
+     扫描线、分区光带、玻璃铬层、选中态渐变辉光、涨跌数字微辉光。只改表现层，
+     骨架/数据/口径不动；本站深色基底与 canvas 盘面色保留，移植的是工作台装饰层
+     的深色参数（网格 28px rgba(56,189,248,.055)、扫描线透明度 .032、同色辉光）。 */
+  :root{
+    --grid-line:rgba(56,189,248,.055);
+    --scan-opacity:.032;
+    --glow-accent:rgba(56,189,248,.45);
+    --glow-gold:rgba(240,185,11,.4);
+    --up-glow:rgba(239,83,80,.28);
+    --down-glow:rgba(38,166,154,.28);
+  }
+  /* 终端网格底纹：28px 格距，与工作台同色（只透过卡面间隙） */
+  body{background-image:
+    linear-gradient(var(--grid-line) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+    background-size:28px 28px}
+  /* 扫描线：固定层、不挡触摸，压在内容之上、铬层之下（工作台同层级） */
+  body::before{content:""; position:fixed; inset:0; z-index:4; pointer-events:none;
+    opacity:var(--scan-opacity);
+    background:repeating-linear-gradient(to bottom,
+      rgba(140,200,255,.55) 0, rgba(140,200,255,.55) 1px,
+      transparent 1px, transparent 3px)}
+  /* 玻璃铬层：顶栏/底栏/刷新坞——毛玻璃 + 内高光 + 终端辉光边（工作台 glass 移植） */
+  header{background:rgba(10,13,18,.78);
+    -webkit-backdrop-filter:blur(20px) saturate(180%);
+    backdrop-filter:blur(20px) saturate(180%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.06), 0 8px 24px -14px var(--glow-accent)}
+  nav{background:rgba(13,17,24,.8);
+    -webkit-backdrop-filter:blur(20px) saturate(180%);
+    backdrop-filter:blur(20px) saturate(180%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.06), 0 -8px 24px -14px var(--glow-accent)}
+  #refreshBtn,#refreshNote{-webkit-backdrop-filter:blur(20px) saturate(180%);
+    backdrop-filter:blur(20px) saturate(180%)}
+  #refreshBtn{box-shadow:inset 0 1px 0 rgba(255,255,255,.08),
+    0 0 12px -2px var(--glow-accent), 0 2px 10px rgba(0,0,0,.45)}
+  /* 底栏选中态：金色淡底（工作台 nav-pill 同理），顶部金杠保留 */
+  nav button.on{background:var(--accent-soft)}
+  /* 面板：顶部 2px 渐变光带 + 金调淡洗 + 内高光柔影（工作台分区光带移植） */
+  .box{border-radius:16px;
+    background-image:
+      linear-gradient(90deg, rgba(240,185,11,.55), rgba(56,189,248,.5) 38%, rgba(239,83,80,.33) 74%, transparent),
+      linear-gradient(to bottom, rgba(240,185,11,.06), transparent 56px);
+    background-size:100% 2px, 100% 100%;
+    background-repeat:no-repeat;
+    background-position:top center, center;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.045), 0 10px 28px -18px rgba(0,0,0,.55)}
+  /* 卡片/指数块/单元格：内高光 + 柔影，圆角阶梯向工作台看齐（主卡 16/行卡 14/小块 12） */
+  .card,.idx,.cell{box-shadow:inset 0 1px 0 rgba(255,255,255,.045), 0 8px 22px -16px rgba(0,0,0,.5)}
+  .card{border-radius:14px}
+  .idx,.cell,.xtabs button{border-radius:12px}
+  /* 盒内标题：渐变脉冲竖条（工作台标题条移植：涨红→金渐变 + 辉光） */
+  .box h3{position:relative; padding-left:10px}
+  .box h3::before{content:""; position:absolute; left:0; top:50%;
+    transform:translateY(-50%); width:3px; height:14px; border-radius:999px;
+    background:linear-gradient(to bottom, var(--up), var(--gold));
+    box-shadow:0 0 8px var(--glow-gold)}
+  /* 选中态：渐变实填 + 辉光（工作台 chip-on 移植，金调） */
+  .xtabs button.on{background-color:#f0b90b;
+    background-image:linear-gradient(135deg, #f0b90b, #e8c35a);
+    color:#0b0e13; border-color:transparent;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.35), 0 4px 14px -4px var(--glow-gold)}
+  /* 涨跌数字同色微辉光（工作台 .up/.down 辉光移植）；评分金字同理 */
+  .up{text-shadow:0 0 14px var(--up-glow)}
+  .down{text-shadow:0 0 14px var(--down-glow)}
+  .score .v,.bigscore .n{text-shadow:0 0 14px var(--glow-gold)}
+  /* 搜索聚焦辉光、分钟弹层玻璃化 */
+  .searchbox input:focus{box-shadow:0 0 0 3px rgba(240,185,11,.15)}
+  .perpop{background:rgba(26,34,48,.92);
+    -webkit-backdrop-filter:blur(20px) saturate(180%);
+    backdrop-filter:blur(20px) saturate(180%)}
+  @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+    header,nav{background:rgba(10,13,18,.97)}
+    .perpop{background:var(--card2)}
+  }
+  @media (prefers-reduced-transparency:reduce){
+    header,nav,#refreshBtn,#refreshNote,.perpop{-webkit-backdrop-filter:none; backdrop-filter:none}
+    header,nav{background:rgba(10,13,18,.97)}
+  }
+</style>
 </head>
 <body>
 <header><div class="idxrow" id="idxrow"></div><div class="muted" id="lqStat" style="font-size:11px;padding:0 2px"></div></header>
