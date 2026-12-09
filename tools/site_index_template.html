@@ -3904,7 +3904,22 @@ setInterval(() => {
   }
 }, 5000);
 
-loadMainIndex(true).catch(e => { document.body.innerHTML = '<p style="padding:20px">数据加载失败：' + e + '</p>'; });
+/* 首屏主索引（index.json，约 1.2MB）加载兜底：弱网下单次 fetch
+   失败不直接判死——自动重试 3 次（间隔 1.5s/3s/5s），仍失败才
+   显示带「重新加载」按钮的提示，不留死胡同。2026-12-09 用户实报
+   「打开容易失败没数据」后加。 */
+async function bootMain(attempt){
+  try { await loadMainIndex(true); }
+  catch (e) {
+    if (attempt < 3) {
+      setTimeout(() => bootMain(attempt + 1), [1500, 3000, 5000][attempt]);
+    } else {
+      document.body.innerHTML = '<p style="padding:20px">数据加载失败：' + e +
+        '<br><br><button onclick="location.reload()" style="padding:10px 22px;font-size:15px">重新加载</button></p>';
+    }
+  }
+}
+bootMain(0);
 </script>
 </body>
 </html>
