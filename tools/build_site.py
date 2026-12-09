@@ -800,6 +800,15 @@ def _process_one(symbol: str):
             }
         except Exception:  # noqa: BLE001
             rec["csrc"] = None
+        # —— 交易计划（大阳线锚点口径）：独立卡片，与关键价位（摆动点）
+        #    /决策层计划不同口径；无锚点如实标「暂无锚点」，不硬凑。
+        try:
+            from app.trade_plan import trade_plan as _trade_plan
+
+            rec["tplan"] = _trade_plan(df)
+        except Exception as e:  # noqa: BLE001
+            rec["tplan"] = {"available": False,
+                            "missing": f"交易计划计算异常（缺失）：{str(e)[:60]}"}
         if rec["k"] is None:
             return symbol, None, "K线不足"
         return symbol, rec, None

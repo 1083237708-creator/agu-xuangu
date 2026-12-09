@@ -89,7 +89,9 @@ def _fetch_minute(symbol: str) -> dict | None:
         a.append(round(avg, 3))
     if not t:
         return None
-    return {"t": t, "c": c, "v": v, "a": a, "prev": prev}
+    # _qt：同响应 qt 快照数组（五档/委比/量比等），供盘口判读用；
+    # build_tf_for 写盘前 pop 掉，不落进 tf json 本体。
+    return {"t": t, "c": c, "v": v, "a": a, "prev": prev, "_qt": qt}
 
 
 def _fetch_mkline(symbol: str, per: str) -> dict | None:
@@ -142,6 +144,35 @@ def build_tf_for(symbols: list[str], out_dir: str) -> dict:
             rec = fetch_tf(symbol)
             if not rec:
                 return symbol, False
+            # —— 分时+盘口综合判读（规则打分）：judge 挂 rec["judge"]，
+            #    计算异常只让判读缺失，绝不影响分时数据本体。
+            _qt = None
+            if rec.get("minute"):
+                _qt = rec["minute"].pop("_qt", None)
+            try:
+                import sys as _sys
+
+                _root = os.path.dirname(os.path.dirname(
+                    os.path.abspath(__file__)))
+                if _root not in _sys.path:
+                    _sys.path.insert(0, _root)
+                from app.intraday_judge import judge_book, judge_minute
+
+                rec["judge"] = {
+                    "minute": judge_minute(rec.get("minute")),
+                    "book": judge_book(_qt),
+                    "generated_at": now,
+                    "caliber": "盘中随快照链刷新；收盘后为当日终盘判读",
+                }
+            except Exception as e:  # noqa: BLE001
+                rec["judge"] = {
+                    "minute": {"available": False,
+                               "missing": f"判读计算异常：{str(e)[:60]}"},
+                    "book": {"available": False,
+                             "missing": f"判读计算异常：{str(e)[:60]}"},
+                    "generated_at": now,
+                    "caliber": "盘中随快照链刷新；收盘后为当日终盘判读",
+                }
             for k in tiers:
                 if k in rec:
                     tiers[k] += 1
