@@ -103,6 +103,11 @@ jobs:
       - name: Merge shards (full-market products rebuilt here)
         run: python tools/merge_shards.py --shards-dir _shards --out site --shards 12
 
+      # 情绪三模块 mood.json（温度计/估值-恐贪/计票小分项）：独立一步，
+      # 内部失败自带缺失文档兜底，不拖垮整站发布
+      - name: Build mood.json (情绪三模块)
+        run: python tools/build_mood.py --site site
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

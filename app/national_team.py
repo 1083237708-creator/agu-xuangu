@@ -1,0 +1,522 @@
+"""国家队三模块（用户 2026-12-09 批准自建）：
+
+1. etf_flows  国家队宽基 ETF 日频动向：监控池 17 只宽基/A500 ETF，
+   交易所官方每日份额（上交所 fund_etf_scale_sse 可回溯历史；深交所
+   fund_etf_scale_szse 只有最新快照，历史靠本站 national.json 逐日
+   积累回读）× 腾讯日线收盘价 = 估算净申购额。口径红线：这是全市场
+   申赎估算，不是国家队专项数据，页面必须如实标注。
+2. citic       中信期货席位净持仓：中金所每日会员成交持仓排名
+   （AKShare futures_rank_table_cffex），聚合中信期货(代客)在
+   IH/IF/IC/IM 各品种全部合约上的多/空持仓。口径：席位全部客户
+   合计，仅作套保动向参考。
+3. holdings    国家队个股持仓季度跟踪：东财数据中心十大流通股东
+   RPT_F10_EH_FREEHOLDERS 全报告期拉取（最新期 + 上一期），按国家队
+   主体名单在本地匹配，逐只比新进/增持/减持/不变/退出。
+
+三模块各自隔离：任一失败只标该模块 source_ok=False + note，
+不拖垮其余模块与整站构建。取不到就标缺失，绝不编造。
+"""
+from __future__ import annotations
+
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+
+import requests
+
+try:
+    from zoneinfo import ZoneInfo
+
+    CST = ZoneInfo("Asia/Shanghai")
+except Exception:  # noqa: BLE001
+    from datetime import timezone
+
+    CST = timezone.utc
+
+_UA = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
+_DC_URL = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+_DC_H = {"Referer": "https://data.eastmoney.com/", "User-Agent": "Mozilla/5.0"}
+
+# ---------------------------------------------------------------- 监控池
+# (代码, 分组)；名称构建时从新浪 ETF 清单实时取，取不到用代码兜底。
+POOL: list[tuple[str, str]] = [
+    ("510300", "沪深300"), ("510310", "沪深300"), ("510330", "沪深300"),
+    ("159919", "沪深300"),
+    ("510050", "上证50"),
+    ("510500", "中证500"),
+    ("512100", "中证1000"), ("159845", "中证1000"), ("560010", "中证1000"),
+    ("159915", "创业板"),
+    ("588080", "科创50"), ("588000", "科创50"),
+    ("512050", "中证A500"), ("159338", "中证A500"), ("159352", "中证A500"),
+    ("563360", "中证A500"), ("159351", "中证A500"),
+]
+HIST_DAYS = 61          # 份额历史目标天数（含最新一日；分位样本）
+SZ_HIST_KEEP = 130      # 深市积累历史每只保留天数
+
+
+def _market(code: str) -> str:
+    return "sh" if code[0] in "56" else "sz"
+
+
+def _f(x) -> float | None:
+    try:
+        v = float(x)
+        return v if v == v else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _r2(x) -> float | None:
+    return round(float(x), 2) if x is not None else None
+
+
+# ---------------------------------------------------------------- 模块一
+def _sse_scale_one(dstr: str, want: set[str]) -> dict[str, float]:
+    """上交所某日 ETF 份额（只留监控池沪市代码）。失败抛错给上层重试。"""
+    import akshare as ak
+
+    df = ak.fund_etf_scale_sse(date=dstr)
+    out: dict[str, float] = {}
+    if df is None or not len(df):
+        return out
+    for _, row in df.iterrows():
+        code = str(row["基金代码"]).zfill(6)
+        if code in want:
+            v = _f(row["基金份额"])
+            if v is not None:
+                out[code] = v
+    return out
+
+
+def _pool_names() -> dict[str, str]:
+    """监控池名称：新浪 ETF 全量清单（AKShare fund_etf_category_sina）。"""
+    names: dict[str, str] = {}
+    try:
+        import akshare as ak
+
+        df = ak.fund_etf_category_sina(symbol="ETF基金")
+        for _, row in df.iterrows():
+            sym = str(row["代码"])
+            if len(sym) == 8:
+                names[sym[2:]] = str(row["名称"])
+    except Exception:  # noqa: BLE001
+        pass
+    return names
+
+
+def _hs300_chg() -> float | None:
+    """沪深300 当日涨跌幅（腾讯指数行情快照，收盘后构建即当日值）。"""
+    try:
+        r = requests.get("https://qt.gtimg.cn/q=sh000300", headers=_UA,
+                         timeout=15)
+        parts = r.text.split("~")
+        price, prev = _f(parts[3]), _f(parts[4])
+        if price and prev:
+            return round((price / prev - 1) * 100, 2)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def build_etf_flows(prev_doc: dict | None) -> dict:
+    """prev_doc：上一版 national.json（深市历史积累的回读来源）。"""
+    import akshare as ak
+    from app.data import get_bars
+
+    out: dict = {"source_ok": False, "rows": [], "totals": None,
+                 "hs300": None, "sz_history": {}, "note": ""}
+    sh_codes = {c for c, _ in POOL if _market(c) == "sh"}
+    sz_codes = {c for c, _ in POOL if _market(c) == "sz"}
+
+    # 交易日历 + 收盘价：腾讯日线（510300 的日期作全池日历）
+    cal_bars = get_bars("510300", 200)
+    cal = [d.strftime("%Y-%m-%d")
+           for d in cal_bars["date"].tolist()][-HIST_DAYS:]
+    closes: dict[str, dict[str, float]] = {}
+    for code, _g in POOL:
+        try:
+            b = get_bars(code, 200)
+            closes[code] = {d.strftime("%Y-%m-%d"): float(c)
+                            for d, c in zip(b["date"].tolist(),
+                                            b["close"].tolist())}
+        except Exception:  # noqa: BLE001
+            closes[code] = {}
+
+    # —— 沪市份额：逐日回溯（并行 + 重试） ——
+    sse_series: dict[str, dict[str, float]] = {c: {} for c in sh_codes}
+
+    def _fetch(dstr: str) -> tuple[str, dict[str, float]]:
+        # 单日失败绝不拖垮整模块：重试 3 次仍失败就返回空（该日份额
+        # 缺失，序列自动少一个点）。上交所接口在并发下偶发读超时
+        # （2026-12-09 实测），故并发压到 3、重试带退避。
+        for _try in range(3):
+            try:
+                return dstr, _sse_scale_one(dstr.replace("-", ""), sh_codes)
+            except Exception:  # noqa: BLE001
+                time.sleep(1.5 * (_try + 1))
+        return dstr, {}
+
+    got_dates = 0
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        for dstr, day in ex.map(
+                lambda d: _fetch(d), cal):
+            if day:
+                got_dates += 1
+                for c, v in day.items():
+                    sse_series[c][dstr] = v
+    if got_dates == 0:
+        out["note"] = "上交所 ETF 份额接口本轮未取到数据"
+        return out
+
+    # —— 深市份额：最新快照 + 历史积累 ——
+    sz_hist: dict[str, dict[str, float]] = {}
+    if prev_doc:
+        old = ((prev_doc.get("etf_flows") or {}).get("sz_history") or {})
+        for c in sz_codes:
+            if isinstance(old.get(c), dict):
+                sz_hist[c] = {str(k): float(v) for k, v in old[c].items()}
+    sz_today: dict[str, float] = {}
+    sz_date = cal[-1] if cal else None
+    try:
+        df = ak.fund_etf_scale_szse()
+        for _, row in df.iterrows():
+            code = str(row["基金代码"]).zfill(6)
+            if code in sz_codes:
+                v = _f(row["基金份额"])
+                if v is not None:
+                    sz_today[code] = v
+    except Exception as e:  # noqa: BLE001
+        out["note"] = f"深交所份额快照失败：{str(e)[:60]}"
+    if sz_today and sz_date:
+        for c, v in sz_today.items():
+            sz_hist.setdefault(c, {})[sz_date] = v
+    for c in list(sz_hist):
+        items = sorted(sz_hist[c].items())[-SZ_HIST_KEEP:]
+        sz_hist[c] = dict(items)
+    out["sz_history"] = sz_hist
+
+    names = _pool_names()
+    cal_idx = {d: i for i, d in enumerate(cal)}
+    rows = []
+    for code, group in POOL:
+        series = (sse_series.get(code) if _market(code) == "sh"
+                  else sz_hist.get(code)) or {}
+        pts = sorted(series.items())          # [(date, shares)]
+        if not pts:
+            rows.append({"code": code, "name": names.get(code, code),
+                         "group": group, "shares_yi": None, "close": None,
+                         "flow_1d_yi": None, "flow_5d_yi": None,
+                         "flow_20d_yi": None, "pct": None, "hist_days": 0,
+                         "date": None})
+            continue
+        cl = closes.get(code, {})
+        # 单日流量只认日历上相邻的两点（中间缺日不硬算，避免把多日
+        # 变化冒充单日）；5/20 日为最后 N 个日历日的单日流量之和，
+        # 任一日缺失即整段标缺失。
+        daily: dict[str, float] = {}
+        for i in range(1, len(pts)):
+            d_i, s_i = pts[i]
+            d_prev, s_prev = pts[i - 1]
+            if cal_idx.get(d_i, -10 ** 9) - cal_idx.get(d_prev, 10 ** 9) == 1:
+                px = cl.get(d_i)
+                if px is not None:
+                    daily[d_i] = (s_i - s_prev) * px / 1e8
+
+        last_date, last_shares = pts[-1]
+
+        def _flow(ndays: int) -> float | None:
+            li = cal_idx.get(last_date)
+            if li is None or li - ndays + 1 < 0:
+                return None
+            tot = 0.0
+            for k in range(ndays):
+                v = daily.get(cal[li - k])
+                if v is None:
+                    return None
+                tot += v
+            return round(tot, 2)
+        vals = [s for _d, s in pts]
+        pct = round(sum(1 for s in vals if s <= last_shares) / len(vals)
+                    * 100, 1)
+        rows.append({
+            "code": code, "name": names.get(code, code), "group": group,
+            "shares_yi": _r2(last_shares / 1e8),
+            "close": _f(cl.get(last_date)),
+            "flow_1d_yi": _flow(1),
+            "flow_5d_yi": _flow(5),
+            "flow_20d_yi": _flow(20),
+            "pct": pct, "hist_days": len(pts), "date": last_date,
+        })
+
+    def _tot(key: str) -> tuple[float | None, int]:
+        vs = [r[key] for r in rows if r.get(key) is not None]
+        return (round(sum(vs), 2) if vs else None), len(vs)
+
+    t1, n1 = _tot("flow_1d_yi")
+    t5, n5 = _tot("flow_5d_yi")
+    t20, n20 = _tot("flow_20d_yi")
+    chg = _hs300_chg()
+    pattern = None
+    if t1 is not None and chg is not None:
+        if abs(t1) < 1:
+            pattern = "池合计基本持平"
+        elif t1 > 0:
+            pattern = "逢跌净申购" if chg < 0 else "逢涨净申购"
+        else:
+            pattern = "逢跌净赎回" if chg < 0 else "逢涨净赎回"
+    dates = [r["date"] for r in rows if r.get("date")]
+    out.update({
+        "source_ok": True,
+        "date": max(dates) if dates else None,
+        "rows": rows,
+        "totals": {"flow_1d_yi": t1, "flow_5d_yi": t5, "flow_20d_yi": t20,
+                   "covered_1d": n1, "covered_5d": n5, "covered_20d": n20,
+                   "pool_n": len(POOL)},
+        "hs300": {"chg_pct": chg, "pattern": pattern},
+        "note": ("份额为沪深交易所官方披露；净申购额 = Δ份额 × 当日收盘价"
+                 "估算，是全市场申赎估算、非国家队专项数据。深市份额历史"
+                 "自本站上线起逐日积累（hist_days 为实际样本天数）。"),
+    })
+    return out
+
+
+# ---------------------------------------------------------------- 模块二
+def build_citic_futures() -> dict:
+    out: dict = {"source_ok": False, "date": None, "rows": [], "note": ""}
+    import akshare as ak
+
+    df = None
+    used = None
+    today = datetime.now(CST).date()
+    for back in range(0, 6):
+        d = today - timedelta(days=back)
+        try:
+            got = ak.futures_rank_table_cffex(date=d.strftime("%Y%m%d"))
+        except Exception:  # noqa: BLE001
+            continue
+        if got is not None and len(got):
+            df, used = got, d
+            break
+    if df is None:
+        out["note"] = "中金所会员持仓排名近 6 日均未取到（未发布或接口异常）"
+        return out
+
+    rows = []
+    for var, label in (("IH", "上证50 IH"), ("IF", "沪深300 IF"),
+                       ("IC", "中证500 IC"), ("IM", "中证1000 IM")):
+        sub = df[df["variety"] == var]
+        if not len(sub):
+            continue
+
+        def _agg(party_col: str, val_col: str, chg_col: str):
+            m = sub[sub[party_col].astype(str).str.startswith("中信期货")]
+            if not len(m):
+                return None, None
+            return (float(m[val_col].sum()), float(m[chg_col].sum()))
+
+        lo, lo_c = _agg("long_party_name", "long_open_interest",
+                        "long_open_interest_chg")
+        so, so_c = _agg("short_party_name", "short_open_interest",
+                        "short_open_interest_chg")
+        if lo is None and so is None:
+            rows.append({"variety": var, "label": label, "long_oi": None,
+                         "short_oi": None, "net": None, "net_chg": None})
+            continue
+        lo = lo or 0.0
+        so = so or 0.0
+        net_chg = None
+        if lo_c is not None and so_c is not None:
+            net_chg = int(lo_c - so_c)
+        rows.append({"variety": var, "label": label,
+                     "long_oi": int(lo), "short_oi": int(so),
+                     "net": int(lo - so), "net_chg": net_chg})
+    out.update({
+        "source_ok": True,
+        "date": used.strftime("%Y-%m-%d") if used else None,
+        "rows": rows,
+        "note": ("中金所每日会员成交持仓排名，中信期货(代客)席位在各品种"
+                 "全部合约上的持仓合计；为席位全部客户合计，仅作套保"
+                 "动向参考，不代表中信期货自营或国家队仓位。"),
+    })
+    return out
+
+
+# ---------------------------------------------------------------- 模块三
+# 国家队主体名单：(展示名, 精确名集合, 前缀集合)
+ENTITIES: list[tuple[str, set[str], tuple[str, ...]]] = [
+    ("中央汇金",
+     {"中央汇金投资有限责任公司", "中央汇金资产管理有限责任公司"}, ()),
+    ("证金公司", {"中国证券金融股份有限公司"}, ()),
+    ("社保基金",
+     {"全国社保基金理事会"}, ("全国社保基金", "社保基金")),
+    ("国新系",
+     {"中国国新控股有限责任公司", "国新投资有限公司"}, ()),
+    ("诚通系",
+     {"中国诚通控股集团有限公司", "诚通金控投资有限公司"}, ()),
+    ("梧桐树", {"梧桐树投资平台有限责任公司"}, ()),
+    ("大基金",
+     {"国家集成电路产业投资基金股份有限公司",
+      "国家集成电路产业投资基金二期股份有限公司"}, ()),
+]
+
+
+def _entity_of(holder: str) -> str | None:
+    for label, exact, prefixes in ENTITIES:
+        if holder in exact or any(holder.startswith(p) for p in prefixes):
+            return label
+    return None
+
+
+def _dc_period_rows(period: str) -> list[dict]:
+    """某报告期十大流通股东全量行（并行分页）。"""
+    base = {"reportName": "RPT_F10_EH_FREEHOLDERS", "columns": "ALL",
+            "pageSize": 500, "sortColumns": "SECURITY_CODE", "sortTypes": 1,
+            "filter": f"(END_DATE='{period}')", "source": "WEB",
+            "client": "WEB"}
+
+    def _page(pn: int) -> tuple[int, list[dict], int]:
+        p = dict(base, pageNumber=pn)
+        last = None
+        for _try in range(3):
+            try:
+                j = requests.get(_DC_URL, params=p, headers=_DC_H,
+                                 timeout=25).json()
+                if j.get("success"):
+                    res = j.get("result") or {}
+                    return pn, res.get("data") or [], int(res.get("pages")
+                                                          or 0)
+                last = RuntimeError(str(j.get("message"))[:60])
+            except Exception as e:  # noqa: BLE001
+                last = e
+            time.sleep(1.0 * (_try + 1))
+        raise RuntimeError(f"page {pn}: {str(last)[:60]}")
+
+    _pn1, first, pages = _page(1)
+    rows = list(first)
+    if pages > 1:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            for _pn, data, _pg in ex.map(_page, range(2, pages + 1)):
+                rows.extend(data)
+    return rows
+
+
+def _prev_quarter(period: str) -> str:
+    y, m, d = int(period[:4]), int(period[5:7]), period[8:10]
+    if m == 3:
+        return f"{y - 1}-12-31"
+    prev = {6: ("03", "31"), 9: ("06", "30"), 12: ("09", "30")}[m]
+    return f"{y}-{prev[0]}-{prev[1]}"
+
+
+def build_state_holdings() -> dict:
+    out: dict = {"source_ok": False, "period": None, "prev_period": None,
+                 "rows": [], "entity_counts": {}, "note": ""}
+    # 最新报告期：全表按 END_DATE 倒序取一行
+    p = {"reportName": "RPT_F10_EH_FREEHOLDERS", "columns": "END_DATE",
+         "pageNumber": 1, "pageSize": 1, "sortColumns": "END_DATE",
+         "sortTypes": -1, "source": "WEB", "client": "WEB"}
+    j = requests.get(_DC_URL, params=p, headers=_DC_H, timeout=25).json()
+    data = ((j.get("result") or {}).get("data") or [])
+    if not data:
+        out["note"] = "东财数据中心未返回报告期信息"
+        return out
+    period = str(data[0]["END_DATE"])[:10]
+    prev = _prev_quarter(period)
+    out["period"], out["prev_period"] = period, prev
+
+    def _agg(rows: list[dict]) -> dict[tuple[str, str], dict]:
+        agg: dict[tuple[str, str], dict] = {}
+        for r in rows:
+            ent = _entity_of(str(r.get("HOLDER_NAME") or ""))
+            if not ent:
+                continue
+            code = str(r.get("SECURITY_CODE") or "").zfill(6)
+            key = (ent, code)
+            cur = agg.setdefault(key, {
+                "entity": ent, "code": code,
+                "name": r.get("SECURITY_NAME_ABBR") or code,
+                "holders": [], "shares": 0.0, "ratio": 0.0, "cap": 0.0})
+            hn = str(r.get("HOLDER_NAME"))
+            if hn not in cur["holders"]:
+                cur["holders"].append(hn)
+            cur["shares"] += float(r.get("HOLD_NUM") or 0)
+            cur["ratio"] += float(r.get("FREE_HOLDNUM_RATIO") or 0)
+            cur["cap"] += float(r.get("HOLDER_MARKET_CAP") or 0)
+        return agg
+
+    now_agg = _agg(_dc_period_rows(period))
+    try:
+        prev_agg = _agg(_dc_period_rows(prev))
+    except Exception:  # noqa: BLE001
+        prev_agg = {}
+
+    rows = []
+    for key, cur in now_agg.items():
+        old = prev_agg.get(key)
+        if old is None:
+            change, delta = "新进", int(cur["shares"])
+        else:
+            delta = int(cur["shares"] - old["shares"])
+            change = ("增持" if delta > 0 else
+                      "减持" if delta < 0 else "不变")
+        rows.append({
+            "code": cur["code"], "name": cur["name"],
+            "entity": cur["entity"], "holders": cur["holders"],
+            "shares": int(cur["shares"]), "ratio_pct": _r2(cur["ratio"]),
+            "cap_yi": _r2(cur["cap"] / 1e8), "change": change,
+            "delta_shares": delta,
+        })
+    for key, old in prev_agg.items():
+        if key not in now_agg:
+            rows.append({
+                "code": old["code"], "name": old["name"],
+                "entity": old["entity"], "holders": old["holders"],
+                "shares": 0, "ratio_pct": 0.0, "cap_yi": 0.0,
+                "change": "退出", "delta_shares": -int(old["shares"]),
+            })
+    rows.sort(key=lambda r: (r["change"] == "退出",
+                             -(r["cap_yi"] or 0)))
+    counts: dict[str, int] = {}
+    for r in rows:
+        if r["change"] != "退出":
+            counts[r["entity"]] = counts.get(r["entity"], 0) + 1
+    out.update({
+        "source_ok": True, "rows": rows, "entity_counts": counts,
+        "note": ("东财数据中心十大流通股东（RPT_F10_EH_FREEHOLDERS），按"
+                 "国家队主体名单匹配：中央汇金/证金公司/社保基金/国新系/"
+                 "诚通系/梧桐树/大基金；同一主体多组合合并计算。季度级"
+                 "数据，跟季报披露节奏更新。"),
+    })
+    return out
+
+
+# ---------------------------------------------------------------- 组装
+ANCHORS = {
+    "l1_annual": {
+        "status": "待年报季更新",
+        "note": ("监控池基金年报前十名持有人实名持仓（汇金系/诚通/国新"
+                 "等）需逐份解析年报 PDF，每年 3–4 月年报季更新；本轮"
+                 "先留位，未披露前不硬凑。"),
+    },
+    "l2_quarter": {
+        "status": "待季报更新",
+        "note": ("季报「单一投资者持有份额 ≥20%」披露跟基金季报节奏"
+                 "更新，掉出 20% 将提示疑似大额减持；本轮先留位。"),
+    },
+}
+
+
+def build_national_team(prev_doc: dict | None = None) -> dict:
+    doc: dict = {
+        "generated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M"),
+        "anchors": ANCHORS,
+    }
+    for key, fn in (("etf_flows", lambda: build_etf_flows(prev_doc)),
+                    ("citic", build_citic_futures),
+                    ("holdings", build_state_holdings)):
+        try:
+            doc[key] = fn()
+        except Exception as e:  # noqa: BLE001
+            doc[key] = {"source_ok": False,
+                        "note": f"构建失败：{str(e)[:100]}"}
+    return doc

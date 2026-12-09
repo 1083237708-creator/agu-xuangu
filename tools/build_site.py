@@ -1971,6 +1971,19 @@ def main() -> None:
     except Exception as e:  # noqa: BLE001
         print(f"[warn] 分时数据种子失败（不中断）：{str(e)[:120]}", flush=True)
 
+    # —— 国家队三模块 national.json（2026-12-09 用户批准自建）：仅全量
+    #    单机构建时生成；分片模式（--codes 给定时）跳过，由汇总环节
+    #    merge_shards 统一构建，避免 12 片重复拉交易所历史份额。 ——
+    if not args.codes:
+        try:
+            sys.path.insert(0, os.path.join(ROOT, "tools"))
+            import build_national_team as bnt
+
+            bnt.build(args.out)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 国家队模块构建失败（不中断）：{str(e)[:120]}",
+                  flush=True)
+
     print(f"[done] 成功 {len(search_idx)}/{len(syms)}（失败 {len(failed)}），"
           f"耗时 {elapsed:.0f}s，单只均 {elapsed / max(len(syms), 1):.2f}s（{args.procs} 进程墙钟），"
           f"全量外推约 {elapsed / max(len(syms), 1) * 3126 / 60:.0f} 分钟 → {args.out}", flush=True)

@@ -379,6 +379,17 @@ def main() -> None:
         lhb_board_date = (shard_indexes[0].get("stats") or {}).get(
             "lhb_board_date", "")
 
+    # —— 5b) 国家队三模块 national.json（2026-12-09 用户批准自建）：
+    #    ETF 日频动向 + 中信期货席位 + 国家队个股季度持仓；构建与兜底
+    #    规则在 tools/build_national_team.py（失败沿用线上上一版）。 ——
+    try:
+        import build_national_team as bnt
+
+        bnt.build(out)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 国家队模块构建异常（不中断）：{str(e)[:120]}",
+              flush=True)
+
     # —— 6) 全市场代码表（与 build_site 同口径重枚举） ——
     try:
         _am_syms = None
