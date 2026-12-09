@@ -1441,8 +1441,9 @@ function kIndexAt(cv, k, clientX){
 function kInfoHtml(k, i){
   const chg = (i > 0 && k.c[i - 1]) ? (k.c[i] - k.c[i - 1]) / k.c[i - 1] * 100 : null;
   const ma = a => (a && a[i] != null) ? fmt(a[i]) : "—";
+  const m30 = k.ma30 || smaFullA(k.c, 30);
   return `<b>${k.d[i]}</b> 开 <b>${fmt(k.o[i])}</b> 高 <b class="up">${fmt(k.h[i])}</b> 低 <b class="down">${fmt(k.l[i])}</b> 收 <b class="${cls(chg)}">${fmt(k.c[i])}</b> <span class="${cls(chg)}">${chg == null ? "—" : sgn(chg)}</span><br>` +
-    `<span class="muted">量 ${volTxt(k.v[i])} · MA5 ${ma(k.ma5)} · MA20 ${ma(k.ma20)}</span>`;
+    `<span class="muted">量 ${volTxt(k.v[i])}</span> <span style="color:#a8a29e">MA1 ${ma(k.c)}</span> <span style="color:#f0b90b">MA5 ${ma(k.ma5)}</span> <span style="color:#4f8ff7">MA10 ${ma(k.ma10)}</span> <span style="color:#c586ff">MA20 ${ma(k.ma20)}</span> <span style="color:#7f6fa8">MA30 ${ma(m30)}</span> <span style="color:#ff8a65">MA60 ${ma(k.ma60)}</span>`;
 }
 /* ---------- K 线可见区间（缩放/平移，CHART 轮） ----------
    KVIEW 指向当前 K 线图的区间控制器（renderKChart 据此渲染缩放/平移
@@ -1451,11 +1452,23 @@ function kInfoHtml(k, i){
    边缘时区间跟随平移。区间一变就回调 opts.onView(va, vb)，详情页据此
    让右侧筹码峰按当前可见区间实时重算（同花顺/东方财富式跟随）。 */
 let KVIEW = null;
+function smaFullA(c, p){
+  const out = new Array(c.length).fill(null);
+  let s = 0;
+  for (let i = 0; i < c.length; i++){
+    s += c[i]; if (i >= p) s -= c[i - p];
+    if (i >= p - 1) out[i] = s / p;
+  }
+  return out;
+}
 function sliceK(k, a, b){
   const out = {};
   ["d", "fd", "o", "h", "l", "c", "v", "ma5", "ma10", "ma20", "ma60"].forEach(f => {
     if (Array.isArray(k[f])) out[f] = k[f].slice(a, b + 1);
   });
+  // MA30 构建侧未提供：用未切片的全量收盘先算全程 SMA30 再切片，避免区间左缘失真
+  const m30 = k.ma30 || smaFullA(k.c, 30);
+  out.ma30 = m30.slice(a, b + 1);
   return out;
 }
 function setupKline(cv, k, opts){
@@ -1625,8 +1638,8 @@ function drawKline(cv, k, sel){
     const vh = k.v[i] / vmx * volH;
     g.fillRect(X(i) - bw / 2, H - 14 - vh, bw, vh);
   }
-  [["ma5", "#f0b90b"], ["ma10", "#4f8ff7"], ["ma20", "#c586ff"], ["ma60", "#ff8a65"]].forEach(([key, col]) => {
-    const a = k[key]; if (!a) return;
+  [["ma1", "#a8a29e"], ["ma5", "#f0b90b"], ["ma10", "#4f8ff7"], ["ma20", "#c586ff"], ["ma30", "#7f6fa8"], ["ma60", "#ff8a65"]].forEach(([key, col]) => {
+    const a = key === "ma1" ? k.c : key === "ma30" ? (k.ma30 || smaFullA(k.c, 30)) : k[key]; if (!a) return;
     g.beginPath(); g.strokeStyle = col; g.lineWidth = 1;
     let started = false;
     for (let i = 0; i < n; i++){
@@ -1700,11 +1713,19 @@ function renderSubControls(){
     SUBS.blocks = [];
     return;
   }
-  el.innerHTML = `<div class="muted" style="margin:8px 0 4px">副图指标（点选开关，最多 4 个）</div>` +
-    Object.keys(SUBCFG).map(key => {
-      const on = SUBS.keys.includes(key);
-      return `<span class="pill" style="cursor:pointer;${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="toggleSub('${key}')">${SUBCFG[key].label}</span>`;
-    }).join("");
+  const SUB_MORE_A = new Set(["bbi", "dma", "trix", "cr", "vr"]);
+  const chipA = key => {
+    const on = SUBS.keys.includes(key);
+    return `<span class="pill" style="cursor:pointer;${on ? "border-color:var(--gold);color:var(--gold);font-weight:700" : ""}" onclick="toggleSub('${key}')">${SUBCFG[key].label}</span>`;
+  };
+  const allKeys = Object.keys(SUBCFG);
+  const moreKeys = allKeys.filter(k => SUB_MORE_A.has(k));
+  const commonKeys = allKeys.filter(k => !SUB_MORE_A.has(k));
+  const moreSel = moreKeys.some(k => SUBS.keys.includes(k));
+  el.innerHTML = `<div class="muted" style="margin:8px 0 4px">副图指标（点选开关，最多 4 个；常用默认展开，冷门收在「更多指标」）</div>` +
+    commonKeys.map(chipA).join("") +
+    (moreKeys.length ? `<span class="pill" style="cursor:pointer;border-style:dashed" onclick="window._subMoreA=!window._subMoreA;renderSubControls()">更多指标 ${window._subMoreA ? "▾" : "▸"}${moreSel ? " ●" : ""}</span>` +
+      (window._subMoreA ? moreKeys.map(chipA).join("") : "") : "");
   renderSubs(curData.k.c.length - 1);
 }
 function toggleSub(key){
