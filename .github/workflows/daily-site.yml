@@ -10,12 +10,74 @@ on:
   schedule:
     # 工作日 07:35 UTC = 15:35 CST（A股收盘后）
     - cron: "35 7 * * 1-5"
+    # 备档：工作日 11:35 UTC = 19:35 CST。GitHub schedule 曾连续两天
+    # 延迟约 12 小时才创建运行，备档 + 下方 guard 幂等守卫配合：
+    # 主档（哪怕迟到）已发布当日数据时备档自动跳过，未发布则补跑。
+    - cron: "35 11 * * 1-5"
 
 permissions:
   contents: read
 
+# 同一工作流的运行串行化：备档排队等主档结束，再由 guard 判定是否跳过，
+# 避免两档同时全量构建。
+concurrency:
+  group: daily-site
+  cancel-in-progress: false
+
 jobs:
+  # 幂等守卫（仅 schedule 事件）：线上 index.json 的 trade_date 已是
+  # 目标交易日（最近一个已收盘的工作日）则输出 skip=true，后续 job
+  # 全部跳过、本次运行直接成功结束。手动 dispatch 不守卫、照常构建。
+  guard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - name: Idempotency guard (skip if target trade_date already live)
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 - <<'PYEOF'
+          import datetime, json, os, urllib.request
+          from zoneinfo import ZoneInfo
+
+          def emit(skip, why):
+              print(why)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  f.write(f"skip={'true' if skip else 'false'}\n")
+
+          if os.environ.get("EVENT_NAME") != "schedule":
+              emit(False, "non-schedule event: guard off, build proceeds")
+              raise SystemExit(0)
+
+          now = datetime.datetime.now(ZoneInfo("Asia/Shanghai"))
+          d = now.date()
+          if now.time() < datetime.time(15, 0):
+              d -= datetime.timedelta(days=1)
+          while d.weekday() >= 5:
+              d -= datetime.timedelta(days=1)
+          target = d.isoformat()
+
+          try:
+              req = urllib.request.Request(
+                  "https://1083237708-creator.github.io/agu-xuangu/index.json",
+                  headers={"User-Agent": "daily-site-guard"})
+              with urllib.request.urlopen(req, timeout=30) as r:
+                  live = json.load(r).get("trade_date", "")
+          except Exception as e:
+              emit(False, f"live index.json check failed ({e}): build proceeds")
+              raise SystemExit(0)
+
+          emit(live == target,
+               f"target trade_date={target} live trade_date={live} "
+               f"-> {'skip' if live == target else 'build'}")
+          PYEOF
+
   shard:
+    needs: guard
+    if: needs.guard.outputs.skip != 'true'
     runs-on: ubuntu-latest
     # 单片预估 45–70 分钟（逐股分析+基本面约 15–25 + 缠论精算约 20–30
     # + 预热/ETF/公告等固定开销约 15–25），100 分钟为安全余量；
