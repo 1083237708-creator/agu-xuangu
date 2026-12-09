@@ -71,20 +71,33 @@ def _r2(x) -> float | None:
 
 
 # ---------------------------------------------------------------- 模块一
-def _sse_scale_one(dstr: str, want: set[str]) -> dict[str, float]:
-    """上交所某日 ETF 份额（只留监控池沪市代码）。失败抛错给上层重试。"""
-    import akshare as ak
+_SSE_URL = "https://query.sse.com.cn/commonQuery.do"
+_SSE_H = {"Referer": "https://www.sse.com.cn/",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/88.0.4324.150 Safari/537.36"}
 
-    df = ak.fund_etf_scale_sse(date=dstr)
+
+def _sse_scale_one(dstr: str, want: set[str]) -> dict[str, float]:
+    """上交所某日 ETF 份额（只留监控池沪市代码）。直连 query.sse.com.cn
+    官方接口（与 AKShare fund_etf_scale_sse 同一 sqlId，份额单位万份
+    ×10000）；不用 AKShare 封装是因为要自控 20s 超时——封装版默认
+    60s 且并发下偶发读超时，一天失败重试能拖数分钟。失败抛错给
+    上层重试。"""
+    p = {"isPagination": "true", "pageHelp.pageSize": "10000",
+         "pageHelp.pageNo": "1", "pageHelp.beginPage": "1",
+         "pageHelp.cacheSize": "1", "pageHelp.endPage": "1",
+         "sqlId": "COMMON_SSE_ZQPZ_ETFZL_XXPL_ETFGM_SEARCH_L",
+         "STAT_DATE": f"{dstr[:4]}-{dstr[4:6]}-{dstr[6:]}"}
+    r = requests.get(_SSE_URL, params=p, headers=_SSE_H, timeout=20)
+    rows = (r.json() or {}).get("result") or []
     out: dict[str, float] = {}
-    if df is None or not len(df):
-        return out
-    for _, row in df.iterrows():
-        code = str(row["基金代码"]).zfill(6)
+    for row in rows:
+        code = str(row.get("SEC_CODE") or "").zfill(6)
         if code in want:
-            v = _f(row["基金份额"])
+            v = _f(row.get("TOT_VOL"))
             if v is not None:
-                out[code] = v
+                out[code] = v * 10000
     return out
 
 
@@ -106,15 +119,30 @@ def _pool_names() -> dict[str, str]:
 
 def _hs300_chg() -> float | None:
     """沪深300 当日涨跌幅（腾讯指数行情快照，收盘后构建即当日值）。"""
+    # 新浪优先（字段 2=昨收、3=现价；本机实测稳定），腾讯兜底
+    # （qt.gtimg.cn 在本机偶发超时）。
     try:
-        r = requests.get("https://qt.gtimg.cn/q=sh000300", headers=_UA,
-                         timeout=15)
-        parts = r.text.split("~")
-        price, prev = _f(parts[3]), _f(parts[4])
+        r = requests.get("https://hq.sinajs.cn/list=sh000300",
+                         headers={"User-Agent": "Mozilla/5.0",
+                                  "Referer": "https://finance.sina.com.cn/"},
+                         timeout=10)
+        body = r.text.split('"')[1].split(",")
+        prev, price = _f(body[2]), _f(body[3])
         if price and prev:
             return round((price / prev - 1) * 100, 2)
     except Exception:  # noqa: BLE001
         pass
+    for _try in range(2):
+        try:
+            r = requests.get("https://qt.gtimg.cn/q=sh000300", headers=_UA,
+                             timeout=8)
+            parts = r.text.split("~")
+            price, prev = _f(parts[3]), _f(parts[4])
+            if price and prev:
+                return round((price / prev - 1) * 100, 2)
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(1.5 * (_try + 1))
     return None
 
 
@@ -367,17 +395,32 @@ def _entity_of(holder: str) -> str | None:
     return None
 
 
+# 东财数据中心单查询硬上限 5 万行（第 101 页起回「服务器繁忙」，
+# 2026-12-09 实测）；整季约 5.66 万行，按代码数值区间分 3 段拉。
+_CODE_RANGES = ("(SECURITY_CODE<300000)",
+                "(SECURITY_CODE>=300000)(SECURITY_CODE<600000)",
+                "(SECURITY_CODE>=600000)")
+
+
 def _dc_period_rows(period: str) -> list[dict]:
-    """某报告期十大流通股东全量行（并行分页）。"""
+    """某报告期十大流通股东全量行（分段 + 并行分页）。"""
+    rows: list[dict] = []
+    for rng in _CODE_RANGES:
+        rows.extend(_dc_period_range(period, rng))
+    return rows
+
+
+def _dc_period_range(period: str, rng: str) -> list[dict]:
     base = {"reportName": "RPT_F10_EH_FREEHOLDERS", "columns": "ALL",
             "pageSize": 500, "sortColumns": "SECURITY_CODE", "sortTypes": 1,
-            "filter": f"(END_DATE='{period}')", "source": "WEB",
+            "filter": f"(END_DATE='{period}'){rng}", "source": "WEB",
             "client": "WEB"}
 
     def _page(pn: int) -> tuple[int, list[dict], int]:
         p = dict(base, pageNumber=pn)
         last = None
-        for _try in range(3):
+        # 东财数据中心并发高了回「服务器繁忙」：5 次重试 + 递增退避。
+        for _try in range(5):
             try:
                 j = requests.get(_DC_URL, params=p, headers=_DC_H,
                                  timeout=25).json()
@@ -388,13 +431,14 @@ def _dc_period_rows(period: str) -> list[dict]:
                 last = RuntimeError(str(j.get("message"))[:60])
             except Exception as e:  # noqa: BLE001
                 last = e
-            time.sleep(1.0 * (_try + 1))
+            time.sleep(2.0 * (_try + 1))
         raise RuntimeError(f"page {pn}: {str(last)[:60]}")
 
     _pn1, first, pages = _page(1)
     rows = list(first)
     if pages > 1:
-        with ThreadPoolExecutor(max_workers=8) as ex:
+        # 并发压到 4（8 并发实测触发东财「服务器繁忙」限流）。
+        with ThreadPoolExecutor(max_workers=4) as ex:
             for _pn, data, _pg in ex.map(_page, range(2, pages + 1)):
                 rows.extend(data)
     return rows
@@ -411,16 +455,35 @@ def _prev_quarter(period: str) -> str:
 def build_state_holdings() -> dict:
     out: dict = {"source_ok": False, "period": None, "prev_period": None,
                  "rows": [], "entity_counts": {}, "note": ""}
-    # 最新报告期：全表按 END_DATE 倒序取一行
-    p = {"reportName": "RPT_F10_EH_FREEHOLDERS", "columns": "END_DATE",
-         "pageNumber": 1, "pageSize": 1, "sortColumns": "END_DATE",
-         "sortTypes": -1, "source": "WEB", "client": "WEB"}
-    j = requests.get(_DC_URL, params=p, headers=_DC_H, timeout=25).json()
-    data = ((j.get("result") or {}).get("data") or [])
-    if not data:
-        out["note"] = "东财数据中心未返回报告期信息"
+    # 最新报告期：不能按 END_DATE 倒序取第一行——表里混有非季末的
+    # END_DATE（如新股上市首日十大流通股东，日期是上市日）。改为从
+    # 最近的季末候选往前逐个查行数，第一个行数 >1000 的即最新已
+    # 披露报告期（整季约 5.6 万行）。
+    today = datetime.now(CST).date()
+    cands = []
+    y = today.year
+    for yy in (y, y - 1):
+        for mmdd in ("12-31", "09-30", "06-30", "03-31"):
+            cands.append(f"{yy}-{mmdd}")
+    cands = [c for c in cands if c <= today.strftime("%Y-%m-%d")]
+    period = None
+    for cand in cands[:5]:
+        p = {"reportName": "RPT_F10_EH_FREEHOLDERS", "columns": "ALL",
+             "pageNumber": 1, "pageSize": 1, "sortColumns": "END_DATE",
+             "sortTypes": -1, "filter": f"(END_DATE='{cand}')",
+             "source": "WEB", "client": "WEB"}
+        try:
+            j = requests.get(_DC_URL, params=p, headers=_DC_H,
+                             timeout=25).json()
+            cnt = int(((j.get("result") or {}).get("count")) or 0)
+        except Exception:  # noqa: BLE001
+            cnt = 0
+        if cnt > 1000:
+            period = cand
+            break
+    if not period:
+        out["note"] = "东财数据中心近 5 个季末报告期均未查到成规模数据"
         return out
-    period = str(data[0]["END_DATE"])[:10]
     prev = _prev_quarter(period)
     out["period"], out["prev_period"] = period, prev
 
@@ -445,6 +508,10 @@ def build_state_holdings() -> dict:
         return agg
 
     now_agg = _agg(_dc_period_rows(period))
+    if not now_agg:
+        out["note"] = (f"报告期 {period} 全量拉取后未匹配到任何国家队"
+                       "主体持仓（接口异常或名单口径变化），本轮标缺失")
+        return out
     try:
         prev_agg = _agg(_dc_period_rows(prev))
     except Exception:  # noqa: BLE001
