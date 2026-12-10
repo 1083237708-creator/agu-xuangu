@@ -3920,10 +3920,12 @@ async function loadNews(){
 }
 
 /* 论坛栏（forum.json，2026-12-10 与血洗上证工作台论坛栏对应）：
-   41 人五组折叠（龙虎榜游资派/复利杯/淘股吧派/雪球技术派/抖音
-   小红书派），人物/分组/徽章/口径与工作台一致；龙虎榜派带近 5 个
-   交易日席位记录（看盘吧，构建时抓取，盘后披露非盘中实时）。
-   A股无法定持仓披露，本栏为公开信息整理，不构成跟单建议。 */
+   39 人四组折叠（龙虎榜游资派/复利杯/淘股吧派/雪球技术派，抖音
+   小红书派已删），人物/分组/徽章/口径与工作台一致；龙虎榜派带近
+   5 个交易日席位记录（看盘吧，构建时抓取，盘后披露非盘中实时）；
+   复利杯带每日持仓（顽主杯战报排名表原图+淘股吧汇总截图，构建时
+   抓取、原图展示不 OCR），雪球组带集思录周更记录，其余逐卡标
+   缺失。A股无法定持仓披露，本栏为公开信息整理，不构成跟单建议。 */
 let FORUM = null, forumLoaded = false;
 async function loadForum(force){
   if (forumLoaded && !force) return;
@@ -3934,6 +3936,40 @@ async function loadForum(force){
   } catch (e) {
     $("#v-forum").innerHTML = '<p class="muted" style="padding:16px 2px">论坛数据缺失（旧构建无 forum.json 或加载失败）。</p>';
   }
+}
+function forumHoldingsHtml(){
+  const h = FORUM.holdings || {};
+  const errs = h.errors || {};
+  let s = `<h3 class="sec" style="font-size:15px">每日持仓</h3>`;
+  s += `<p class="muted" style="margin:2px 2px 6px;line-height:1.6"><b>顽主杯每日战报 · 各组排名与持仓</b></p>`;
+  if (h.wanzhu){
+    s += `<p class="muted" style="margin:2px 2px 6px;line-height:1.6">${escT(h.wanzhu.date)} · ${escT(h.wanzhu.title)} · <a href="${escT(h.wanzhu.url)}" target="_blank" rel="noreferrer">雪球原帖</a><br>比赛系统盘后披露原图（数据截至当日 16:00，之后仍有人交作业更新），排名表含昨日/今日持仓逐条；原图展示不做转写，点图看大图。比赛账户口径，不等于全部资产。</p>`;
+    for (const u of (h.wanzhu.images || []))
+      s += `<a href="${escT(u)}" target="_blank" rel="noreferrer"><img src="${escT(u)}" alt="顽主杯战报排名表" loading="lazy" style="width:100%;display:block;margin:6px 0;border-radius:8px"></a>`;
+  } else s += `<p class="muted" style="margin:2px 2px 6px">顽主杯战报暂缺失${errs.wanzhu ? `（${escT(errs.wanzhu)}）` : ""}</p>`;
+  if (errs.wanzhu && h.wanzhu) s += `<p class="muted" style="margin:2px 2px 6px">${escT(errs.wanzhu)}</p>`;
+  s += `<p class="muted" style="margin:10px 2px 6px;line-height:1.6"><b>淘股吧每日实盘选手汇总 · 持仓截图</b></p>`;
+  if (h.tgb){
+    s += `<p class="muted" style="margin:2px 2px 6px;line-height:1.6">${escT(h.tgb.date)} · ${escT(h.tgb.title)} · <a href="${escT(h.tgb.url)}" target="_blank" rel="noreferrer">淘股吧原帖</a>${h.tgb.roster ? `<br>名单：${escT(h.tgb.roster)}` : ""}<br>汇总搬运的自报截图、未经核实，整组展示未逐人对应，点图看大图。</p>`;
+    s += `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">`;
+    for (const u of (h.tgb.images || []))
+      s += `<a href="${escT(u)}" target="_blank" rel="noreferrer"><img src="${escT(u)}" alt="实盘持仓截图" loading="lazy" style="width:100%;display:block;border-radius:8px"></a>`;
+    s += `</div>`;
+  } else s += `<p class="muted" style="margin:2px 2px 6px">淘股吧汇总暂缺失${errs.tgb ? `（${escT(errs.tgb)}）` : ""}</p>`;
+  if (errs.tgb && h.tgb) s += `<p class="muted" style="margin:2px 2px 6px">${escT(errs.tgb)}</p>`;
+  return s;
+}
+function forumJisiluHtml(){
+  const h = FORUM.holdings || {};
+  const errs = h.errors || {};
+  let s = `<h3 class="sec" style="font-size:15px">集思录周更实盘汇总</h3>`;
+  if (h.jisilu && (h.jisilu.rows || []).length){
+    s += `<p class="muted" style="margin:2px 2px 6px;line-height:1.6">周更自报、未经核实，只展示不排序推荐 · <a href="${escT(h.jisilu.url)}" target="_blank" rel="noreferrer">集思录原帖</a></p>`;
+    for (const r of h.jisilu.rows)
+      s += `<div class="ref-item" style="line-height:1.6"><b>${escT(r.user)}</b> <span class="muted">${escT(r.date)}</span><br><span class="muted">周收益 ${escT(r.week)} · 年收益 ${escT(r.year)} · 仓位 ${escT(r.position)}${r.holdings ? ` · 重仓 ${escT(r.holdings)}` : ""}</span></div>`;
+  } else s += `<p class="muted" style="margin:2px 2px 6px">集思录汇总暂缺失${errs.jisilu ? `（${escT(errs.jisilu)}）` : ""}</p>`;
+  if (errs.jisilu && h.jisilu) s += `<p class="muted" style="margin:2px 2px 6px">${escT(errs.jisilu)}</p>`;
+  return s;
 }
 function renderForum(){
   const host = $("#v-forum");
@@ -3957,7 +3993,8 @@ function renderForum(){
         <b>${escT(p.name)}</b> <span class="muted">${escT(p.platform)}</span>${p.tag ? `<span class="bulltag">${escT(p.tag)}</span>` : ""}
         <span class="muted" style="float:right">${escT(p.status)}</span><br>
         ${escT(p.style)}<br><span class="muted">${escT(p.record)}</span>
-        ${p.seat ? `<br><span class="muted">常用席位：${escT(p.seat)}</span>` : ""}`;
+        ${p.seat ? `<br><span class="muted">常用席位：${escT(p.seat)}</span>` : ""}
+        ${p.holdingNote ? `<br><span class="muted">${escT(p.holdingNote)}</span>` : ""}`;
       if (g.key === "lhb"){
         const short = p.name.split("（")[0];
         if (!FORUM.hasData){
@@ -3979,6 +4016,8 @@ function renderForum(){
     }
     if (g.key === "lhb" && FORUM.hasData && days.length)
       html += `<p class="muted" style="margin:6px 2px">席位记录覆盖 ${escT(days[days.length - 1].date)} 至 ${escT(days[0].date)} 共 ${days.length} 个交易日，来源看盘吧龙虎榜；点个股名看详情。</p>`;
+    if (g.key === "contest") html += forumHoldingsHtml();
+    if (g.key === "xq") html += forumJisiluHtml();
   }
   host.innerHTML = html;
   foldify(host, 1);
