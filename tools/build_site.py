@@ -500,8 +500,10 @@ def _build_index_details(out_dir: str, diag: dict) -> list[str]:
     """指数详情（ROUND5）：idxdata/<symbol>.json，与个股详情同套图表引擎。
 
     内容：日 K（130 日 + 副图序列）、四论、结构理论（江恩阶梯/道氏摆动）、
-    缠论精算、江恩引擎、关键价位、指标状态、诊断卡原文。资金/筹码/龙虎榜/
-    战法/综合评分不适用于指数，不生成、页面如实标注。返回成功 symbol 列表。
+    缠论精算、江恩引擎、关键价位、指标状态、诊断卡原文。资金/龙虎榜/
+    战法/综合评分不适用于指数，不生成、页面如实标注；筹码峰由前端用
+    本 JSON 的 k.v（逐日成交量）做成交量分布模型估算（页面明标「模型
+    估算」），构建端不另生成。返回成功 symbol 列表。
     """
     import os as _os
 
@@ -560,8 +562,10 @@ def _build_index_details(out_dir: str, diag: dict) -> list[str]:
                 "inds": inds["display"],
                 "inds_hidden": inds["hidden"],
                 "diag": cards.get(symbol),
-                "note": "指数无个股资金/筹码/龙虎榜/战法/综合评分概念，相关"
-                        "模块不适用；理论与指标为同一引擎在指数日线上的计算",
+                "note": "指数无个股资金/龙虎榜/战法/综合评分概念，相关"
+                        "模块不适用；筹码峰由前端以指数日线成交量分布模型"
+                        "估算（页面标注「模型估算」，非真实筹码）；理论与"
+                        "指标为同一引擎在指数日线上的计算",
             }
             if det["k"] is None:
                 continue
