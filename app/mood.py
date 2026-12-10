@@ -258,6 +258,94 @@ def _stage_of(temp: float) -> str:
     return "过热"
 
 
+def _five_stage(th: dict) -> dict:
+    """情绪周期五阶段判定（2026-12-10 同步轮，口径同血洗上证工作台）：
+    冰点/启动（发酵）/高潮/分歧/退潮，依据涨停/跌停/炸板率/连板高度/
+    昨日涨停今日溢价，缺的标缺失。与温度计并存：温度计看强弱数值，
+    五阶段看周期位置。规则模板，非择时指令。"""
+    zt, dt = th.get("zt_n"), th.get("dt_n")
+    zb, max_lbc = th.get("zb_rate"), th.get("max_lbc")
+    prev = (th.get("money") or {}).get("prev_avg_chg")
+    temp = th.get("temp")
+    if zt is None and temp is None:
+        stage, advice = "无法判定", "涨停家数与温度均缺失，暂不判定（规则模板）"
+    elif (temp is not None and temp <= 25) or (zt is not None and zt < 25) \
+            or (dt is not None and dt >= 30):
+        stage, advice = "冰点", "冰点期，轻仓观察、等首板与连板梯队修复（规则模板）"
+    elif zt is not None and zt >= 90 and max_lbc is not None \
+            and max_lbc >= 6 and (zb is None or zb < 30):
+        stage, advice = "高潮", "高潮期，赚钱效应强但追高风险大，留意炸板率抬升（规则模板）"
+    elif (prev is not None and prev < -1) \
+            or (dt is not None and dt >= 15 and zt is not None and zt < 50) \
+            or (zb is not None and zb >= 45 and prev is not None and prev < 0):
+        stage, advice = "退潮", "退潮期，昨日涨停溢价转负/跌停增多，防守为主（规则模板）"
+    elif zt is not None and zt >= 40 and max_lbc is not None \
+            and max_lbc >= 3 and prev is not None and prev > 0 \
+            and (zb is None or zb < 40):
+        stage, advice = "启动（发酵）", "发酵期，梯队与溢价共振，可参与主线回调（规则模板）"
+    elif (zb is not None and zb >= 35) \
+            or (max_lbc is not None and max_lbc >= 5
+                and prev is not None and prev < 1):
+        stage, advice = "分歧", "分歧期，炸板率偏高、梯队分化，去弱留强（规则模板）"
+    elif temp is not None and temp >= 50:
+        stage, advice = "启动（发酵）", "发酵期，梯队与溢价共振，可参与主线回调（规则模板）"
+    else:
+        stage, advice = "分歧", "分歧期，信号不一致，去弱留强（规则模板）"
+    return {
+        "stage": stage, "advice": advice,
+        "basis": {"zt_n": zt, "dt_n": dt, "zb_rate": zb,
+                  "max_lbc": max_lbc, "prev_avg_chg": prev},
+        "caliber": ("判定口径（规则模板）：冰点=温度≤25或涨停<25；高潮="
+                    "涨停≥90且高度≥6板且炸板率<30%；退潮=昨日涨停溢价"
+                    "<-1%或跌停≥15；启动（发酵）=涨停≥40、高度≥3板、"
+                    "溢价为正；其余偏分歧。非择时指令。"),
+    }
+
+
+def _erp_orbit(series: list[dict]) -> dict:
+    """股债利差轨道信号（同步轮，口径同工作台）：ERP 的 MA20 ± 2σ
+    轨道，满 20 日才出轨道与信号；不足标「轨道积累中」不给信号。
+    利差上穿上轨 = 股票相对债券便宜（进场参考）；下穿下轨 = 离场参考。"""
+    pts = [p for p in series if p.get("erp") is not None]
+    n = len(pts)
+    base = {"n": n, "caliber": ("口径：ERP = 中证全指滚动 PE 倒数 − 10 年"
+                                "国债收益率；轨道 = ERP 的 20 日均线 ± 2σ。")}
+    if n < 20:
+        return {**base, "status": "accumulating",
+                "note": (f"轨道积累中（ERP 样本 {n}/20 天，满 20 天出 "
+                         "MA20±2σ 轨道与进场/离场参考信号，积累期不给信号）。")}
+    import math as _math
+
+    def orbit_at(end):
+        win = [p["erp"] for p in pts[end - 19:end + 1]]
+        mean = sum(win) / len(win)
+        sd = _math.sqrt(sum((v - mean) ** 2 for v in win) / len(win))
+        return mean, mean + 2 * sd, mean - 2 * sd
+
+    mean, upper, lower = orbit_at(n - 1)
+    cur = pts[-1]["erp"]
+    position = ("上轨上方" if cur > upper else
+                "下轨下方" if cur < lower else "轨道内")
+    signals = []
+    for i in range(20, n):
+        _, pu, pl = orbit_at(i - 1)
+        _, cu, cl = orbit_at(i)
+        if pts[i - 1]["erp"] <= pu and pts[i]["erp"] > cu:
+            signals.append({"date": pts[i]["date"],
+                            "kind": "上穿上轨 · 进场参考"})
+        elif pts[i - 1]["erp"] >= pl and pts[i]["erp"] < cl:
+            signals.append({"date": pts[i]["date"],
+                            "kind": "下穿下轨 · 离场参考"})
+    advice = ("利差在上轨上方：股票相对债券便宜，进场参考区（规则模板）"
+              if position == "上轨上方" else
+              "利差在下轨下方：股票相对债券偏贵，离场参考区（规则模板）"
+              if position == "下轨下方" else
+              "利差在轨道内：无极端信号（规则模板）")
+    return {**base, "status": "ok", "cur": _r2(cur), "mean": _r2(mean),
+            "upper": _r2(upper), "lower": _r2(lower), "position": position,
+            "advice": advice, "signals": signals[-5:][::-1]}
+
+
 def _build_thermo(pools: dict, eff_iso: str, prev_day: dict | None,
                   missing: list[str]) -> dict:
     eff = date.fromisoformat(eff_iso)
@@ -839,7 +927,8 @@ def build_mood_doc(prev_doc: dict | None = None,
     }
     by_date = {d["date"]: d for d in prev_days if d.get("date")}
     # ERP 种子（官方近 20 日真实值）补进历史 erp 字段
-    for r in valuation.pop("erp_seed", []) or []:
+    erp_seed = valuation.pop("erp_seed", []) or []
+    for r in erp_seed:
         ent = by_date.get(r["date"])
         if ent is not None and ent.get("erp") is None:
             ent["erp"] = r["erp"]
@@ -853,6 +942,15 @@ def build_mood_doc(prev_doc: dict | None = None,
     thermo["temp_pct"] = (_pct_rank(temps, thermo["temp"])
                           if len(temps) >= 20 else None)
     thermo["history_days"] = len(days)
+    # 同步轮：情绪五阶段判定卡 + ERP 轨道信号（口径同工作台）
+    thermo["five_stage"] = _five_stage(thermo)
+    erp_by_date = {r["date"]: r["erp"] for r in erp_seed
+                   if r.get("date") and r.get("erp") is not None}
+    for d in days:
+        if d.get("erp") is not None:
+            erp_by_date[d["date"]] = d["erp"]
+    valuation["erp_orbit"] = _erp_orbit(
+        [{"date": k, "erp": erp_by_date[k]} for k in sorted(erp_by_date)])
 
     cond = _cond_returns(days)
     return {

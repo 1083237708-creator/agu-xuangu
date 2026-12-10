@@ -187,6 +187,39 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
                      "prem": prem,
                      "spark": spark})
     rows.sort(key=lambda r: -(r["amount"] or 0))
+    # 同步轮（2026-12-10）：ETF 买卖点信号区（成交额前 60，主流指标
+    # 状态+持续天数、双均线 MA10/30，口径同血洗上证工作台）。
+    # 每日构建现算；盘中刷新沿用上一版。失败不中断 etf.json。
+    signals = (prev or {}).get("signals")
+    if with_sparks:
+        try:
+            if ROOT not in sys.path:
+                sys.path.insert(0, ROOT)
+            from app import data as _dm
+            from app.diag import _df_bars, etf_signals
+
+            pool = [r for r in rows if r["amount"]][:60]
+
+            def _bars_of(sym):
+                try:
+                    return _df_bars(_dm.get_bars(sym, count=160))
+                except Exception:  # noqa: BLE001
+                    return []
+
+            with ThreadPoolExecutor(max_workers=12) as ex:
+                bars_map = dict(zip([r["s"] for r in pool],
+                                    ex.map(_bars_of,
+                                           [r["s"] for r in pool])))
+            signals = etf_signals(pool, lambda s: bars_map.get(s) or [])
+            signals["generated_at"] = datetime.now(CST).strftime(
+                "%Y-%m-%d %H:%M")
+            print(f"[info] ETF 买卖点信号：池 {signals['poolSize']} 只，"
+                  f"算出 {signals['computed']} 只，今日买 "
+                  f"{signals['todayBuy']} / 卖 {signals['todaySell']} / "
+                  f"持仓 {signals['holding']}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] ETF 买卖点信号异常（不中断）：{str(e)[:100]}",
+                  flush=True)
     quoted = sum(1 for r in rows if r["p"] is not None)
     spark_n = sum(1 for r in rows if r["spark"])
     etf = {
@@ -195,6 +228,7 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
         "spark_count": spark_n,
         "details": (prev or {}).get("details", []),
         "detail_date": (prev or {}).get("detail_date"),
+        "signals": signals,
         "note": ETF_NOTE,
         "rows": rows,
     }

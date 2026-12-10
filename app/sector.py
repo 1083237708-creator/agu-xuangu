@@ -383,15 +383,19 @@ def sector_overview() -> dict:
         score = int(round(f_mom + f_fund + f_br + f_vol + f_pos))
         state = ("多头" if score >= 70 else "偏强" if score >= 55 else
                  "中性" if score >= 45 else "偏弱" if score >= 30 else "空头")
-        zone = None if pos is None else ("低位" if pos < 0.35 else
-                                         "中位" if pos < 0.7 else "高位")
+        # 位置分档与工作台一致：近120日分位 <33 低位 / <67 中位 / 其余高位
+        zone = None if pos is None else ("低位" if pos < 0.33 else
+                                         "中位" if pos < 0.67 else "高位")
         out.append({
             "industry": r["industry"], "score": score, "state": state,
             "chg": r["chg"], "chg20": chg20,
             "pos": round(pos, 2) if pos is not None else None, "pos_zone": zone,
             "bull14": bull14, "turned_bull": tb, "turned_bear": tk,
+            # 共振（同步轮）：14 项指标中偏多计数，与工作台「x/多」同式
+            "resonance": f"{bull14}/14多" if bull14 is not None else None,
             "net_yi": r["net_yi"], "up_ratio": round(up_ratio * 100, 1),
-            "advice": _advice(state, zone), "series_ok": bool(ok),
+            "advice": _advice(state, zone) + "（规则模板）",
+            "series_ok": bool(ok),
             "factors": {"mom": round(f_mom, 1), "fund": round(f_fund, 1),
                         "breadth": round(f_br, 1), "vol": round(f_vol, 1),
                         "pos": round(f_pos, 1)},

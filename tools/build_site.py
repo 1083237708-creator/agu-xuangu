@@ -1062,14 +1062,44 @@ def main() -> None:
             cap_mod.warm_ths_individual()  # 约 90s，仅作新浪资金流失败时的降级缓存
         except Exception:  # noqa: BLE001
             pass
-        # —— 超越轮：指数诊断卡 + 板块买卖点信号（各自独立兜底，不中断） ——
+        # —— 超越轮：指数诊断卡（旧 10 指数口径供指数详情页 diag 字段）
         try:
             from app.index_diag import index_diagnostics
 
-            v2_market["index_diag"] = index_diagnostics()
-            print(f"[info] 指数诊断完成："
-                  f"{len(v2_market['index_diag'].get('indices', []))} 张卡，"
-                  f"缺失 {len(v2_market['index_diag'].get('missing', []))} 个",
+            v2_market["index_diag_old"] = index_diagnostics()
+        except Exception as e:  # noqa: BLE001
+            print(f"[warn] 指数诊断(详情)异常（不中断）：{str(e)[:100]}",
+                  flush=True)
+        # —— 同步轮（2026-12-10）：16 指数诊断卡 + 海外 15 指数 +
+        #    市场方向判定，口径与血洗上证工作台一致（app.diag）。
+        #    欧亚积累序列回读线上上一版 indices.json 合并。
+        try:
+            from app.diag import (index_diag_cards, market_direction,
+                                  overseas_diag)
+
+            prev_series = {}
+            try:
+                import requests as _rq
+
+                _r = _rq.get("https://1083237708-creator.github.io/"
+                             "agu-xuangu/indices.json", timeout=20,
+                             headers={"User-Agent": "Mozilla/5.0"})
+                if _r.status_code == 200:
+                    prev_series = _r.json().get("overseas_series") or {}
+            except Exception:  # noqa: BLE001
+                prev_series = {}
+            cards = index_diag_cards()
+            ov = overseas_diag(prev_series)
+            v2_market["index_diag"] = {
+                "indices": cards["rows"], "note": cards["note"],
+                "overseas": {"rows": ov["rows"], "note": ov["note"]},
+                "overseas_series": ov["series"],
+                "direction": market_direction(cards["rows"]),
+                "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            }
+            print(f"[info] 指数诊断完成：{len(cards['rows'])} 张卡"
+                  f"（含国证缺失卡），海外 {len(ov['rows'])} 个，"
+                  f"方向 {(v2_market['index_diag']['direction'] or {}).get('label')}",
                   flush=True)
         except Exception as e:  # noqa: BLE001
             print(f"[warn] 指数诊断异常（不中断）：{str(e)[:100]}", flush=True)
@@ -1835,6 +1865,7 @@ def main() -> None:
                                             "states": ov.get("states", {}),
                                             "total": ov.get("total", 0),
                                             "note": ov.get("note", ""),
+                                            "direction": (v2_market.get("index_diag") or {}).get("direction"),
                                             "generated_at": ov.get("generated_at", "")}
                                 )(v2_market.get("sector_overview") or {}),
         }
@@ -1846,7 +1877,7 @@ def main() -> None:
             # —— ROUND5：指数详情页数据（idxdata/<symbol>.json）——
             try:
                 v2_market["index_diag"]["details"] = _build_index_details(
-                    args.out, v2_market["index_diag"])
+                    args.out, v2_market.get("index_diag_old") or {})
             except Exception as e:  # noqa: BLE001
                 print(f"[warn] 指数详情构建失败（不中断）：{str(e)[:100]}",
                       flush=True)
