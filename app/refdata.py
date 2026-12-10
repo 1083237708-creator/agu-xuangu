@@ -65,6 +65,18 @@ def _meta(ok: bool, src: str, n: int, secs: float, note: str = "") -> dict:
             "note": note}
 
 
+_MAIN_PREFIX = ("600", "601", "603", "605", "000", "001", "002", "003")
+
+
+def _is_mainboard(code: str, name: str = "") -> bool:
+    """主板非 ST 口径（五类数据市场榜统一）：剔 ST/科创(688)/创业(300/301)/北交所。
+    ETF 不进个股榜（ETF 专栏单独处理）。个股详情层仍全市场（专区 parity）。"""
+    if not code or code[:3] not in _MAIN_PREFIX:
+        return False
+    nm = (name or "").upper()
+    return "ST" not in nm
+
+
 # ---------------------------------------------------------------- 解禁
 def fetch_unlock(today: date) -> tuple[dict, list, dict]:
     """未来 90 天限售解禁（东财数据中心）：{code: [条目]} + 全站日历。
@@ -289,7 +301,8 @@ def fetch_holders(today: date) -> tuple[dict, dict, dict]:
         if not stock:
             raise RuntimeError("返回空")
         elig = [c for c, v in stock.items()
-                if v["pre_d"] and v["num"] >= 1000
+                if _is_mainboard(c, v.get("n", ""))
+                and v["pre_d"] and v["num"] >= 1000
                 and v["chg_pct"] is not None and -90 <= v["chg_pct"] <= 900]
 
         def brow(c: str) -> dict:
@@ -312,7 +325,8 @@ def fetch_holders(today: date) -> tuple[dict, dict, dict]:
             "每股最新一期股东户数（公司披露口径，季频为主）；集中度"
             "标签为本站按环比划分：≤-10% 明显集中 / -10%~-3% 趋于"
             "集中 / -3%~3% 基本稳定 / 3%~10% 趋于分散 / >10% 明显"
-            "分散；户数减少不等于筹码真集中，仅作方向参考")
+            "分散；户数减少不等于筹码真集中，仅作方向参考；"
+            "市场榜为主板非 ST 口径（剔科创/创业/ST，ETF 不入个股榜）")
     except Exception as e:  # noqa: BLE001
         return {}, {}, _meta(False, "东方财富数据中心（股东户数）", 0,
                              time.time() - t0, f"抓取失败：{str(e)[:80]}")
@@ -411,7 +425,9 @@ def fetch_north(today: date) -> tuple[dict, dict, dict]:
                 if shares is not None and pshares is not None:
                     ent["chg_shares_wan"] = _r2((shares - pshares) / 1e4)
             stock[code] = ent
-        both = [c for c, v in stock.items() if v["chg_pp"] is not None]
+        both = [c for c, v in stock.items()
+                if v["chg_pp"] is not None
+                and _is_mainboard(c, v.get("n", ""))]
         add = [{"c": c, "n": stock[c]["n"], "ratio": stock[c]["ratio"],
                 "prev_ratio": stock[c]["prev_ratio"],
                 "chg_pp": stock[c]["chg_pp"],
@@ -420,7 +436,9 @@ def fetch_north(today: date) -> tuple[dict, dict, dict]:
         newin = [{"c": c, "n": stock[c]["n"], "ratio": stock[c]["ratio"],
                   "shares_wan": stock[c]["shares_wan"],
                   "mcap_yi": stock[c]["mcap_yi"]}
-                 for c in sorted((c for c, v in stock.items() if v["new_in"]),
+                 for c in sorted((c for c, v in stock.items()
+                                  if v["new_in"]
+                                  and _is_mainboard(c, v.get("n", ""))),
                                  key=lambda c: -(stock[c]["ratio"] or 0))[:10]]
         board = {"q": q1.isoformat(),
                  "prev_q": q2.isoformat() if q2 else "",
@@ -433,7 +451,8 @@ def fetch_north(today: date) -> tuple[dict, dict, dict]:
             f"官方季度口径：2024-08 起北向个股持股仅季度披露，本表为"
             f"最近两个季度末快照（{q1.isoformat()} 对比 "
             f"{q2.isoformat() if q2 else '无上季'}）；占比为占 A 股"
-            f"总股本比例；不使用任何日频估算冒充季度口径")
+            f"总股本比例；不使用任何日频估算冒充季度口径；"
+            "市场榜为主板非 ST 口径（剔科创/创业/ST，ETF 不入个股榜）")
     except Exception as e:  # noqa: BLE001
         return {}, {}, _meta(False, "东方财富数据中心（沪深港通持股）",
                              0, time.time() - t0,
@@ -1158,7 +1177,7 @@ def _notice_periods(today: date) -> list[date]:
     return sel[:3]
 
 
-def fetch_notice(today: date) -> tuple[dict, list, dict]:
+def fetch_notice(today: date) -> tuple[dict, list, dict, dict]:
     """业绩预告（东财 AKShare stock_yjyg_em，公司披露口径）。
 
     个股：每股取「归母净利润」指标最新一条 {d 公告日期, period 报告期,
@@ -1200,20 +1219,41 @@ def fetch_notice(today: date) -> tuple[dict, list, dict]:
                     "reason": str(r.get("业绩变动原因", ""))[:80],
                     "_n": str(r.get("股票简称", "")),
                 }
-        upcoming = [{"c": c, "n": v.pop("_n"), "d": v["d"],
+        upcoming = [{"c": c, "n": v["_n"], "d": v["d"],
                      "type": v["type"], "chg": v["chg"]}
                     for c, v in stock.items() if v["d"] >= today.isoformat()]
         upcoming.sort(key=lambda x: x["d"])
+        # 市场榜（主板非 ST，近 90 天已披露）：预增/预减按变动幅度中值排序
+        lo = (today - timedelta(days=90)).isoformat()
+        elig = [(c, v) for c, v in stock.items()
+                if _is_mainboard(c, v.get("_n", ""))
+                and v["chg"] is not None and lo <= v["d"] <= today.isoformat()]
+
+        def nrow(cv):
+            c, v = cv
+            return {"c": c, "n": v["_n"], "d": v["d"], "period": v["period"],
+                    "type": v["type"], "chg": v["chg"], "np_yi": v["np_yi"]}
+
+        board = {
+            "up": [nrow(x) for x in
+                   sorted(elig, key=lambda x: -x[1]["chg"])[:20]],
+            "down": [nrow(x) for x in
+                     sorted(elig, key=lambda x: x[1]["chg"])[:20]],
+            "n": len(elig),
+        }
         for v in stock.values():
             v.pop("_n", None)
         if not stock:
             raise RuntimeError("候选报告期均返回空")
-        return stock, upcoming, _meta(
+        return stock, upcoming, board, _meta(
             True, "东方财富（业绩预告）", len(stock), time.time() - t0,
-            "公司披露口径；每股取归母净利润指标最新一条")
+            "公司披露口径；每股取归母净利润指标最新一条；变动幅度为"
+            "区间中值；市场榜为主板非 ST 口径、近 90 天已披露"
+            "（剔科创/创业/ST，ETF 不入个股榜）")
     except Exception as e:  # noqa: BLE001
-        return {}, [], _meta(False, "东方财富（业绩预告）", 0,
-                             time.time() - t0, f"抓取失败：{str(e)[:80]}")
+        return {}, [], {}, _meta(False, "东方财富（业绩预告）", 0,
+                                 time.time() - t0,
+                                 f"抓取失败：{str(e)[:80]}")
 
 
 # ---------------------------------------------------------------- 到期分格
@@ -1318,10 +1358,11 @@ def build_refdata(today: date | None = None) -> dict:
     for c, v in forecast.items():
         slot(c)["forecast"] = v
 
-    notice, notice_upcoming, meta["notice"] = _guard(
-        "东方财富（业绩预告）", lambda: fetch_notice(today), {}, [])
+    notice, notice_upcoming, notice_board, meta["notice"] = _guard(
+        "东方财富（业绩预告）", lambda: fetch_notice(today), {}, [], {})
     for c, v in notice.items():
         slot(c)["notice"] = v
+    market["notice_board"] = notice_board
 
     margin, margin_mkt, meta["margin"] = _guard(
         "交易所官方（两融）", lambda: fetch_margin(today), {}, {})

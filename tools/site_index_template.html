@@ -1066,7 +1066,7 @@ function refPanel(){
   const hbd = M.holders_board || {};
   if ((hbd.down || []).length || (hbd.up || []).length) {
     const hrow = (x, i) => `<div class="kv"><span class="k">${i + 1}. ${escT(x.n)}（${escT(x.c)}）· ${escT(x.d)}</span><span class="val">户数 ${Number(x.num).toLocaleString("zh-CN")} · 环比 <span class="${cls(-x.chg_pct)}">${x.chg_pct > 0 ? "+" : ""}${fmt(x.chg_pct)}%</span>${x.conc ? ` · ${escT(x.conc)}` : ""}</span></div>`;
-    out += `<div class="box"><h3>股东户数骤降 Top 10（户数减少，趋于集中）</h3>` +
+    out += `<div class="box"><h3>股东户数骤降 Top 10（主板非 ST · 户数减少，趋于集中）</h3>` +
       (hbd.down || []).slice(0, 10).map(hrow).join("") +
       `<h3 style="margin-top:10px">股东户数骤增 Top 10（户数增加，趋于分散）</h3>` +
       (hbd.up || []).slice(0, 10).map(hrow).join("") +
@@ -1075,11 +1075,21 @@ function refPanel(){
   // 北向季度持股榜（官方季度口径）
   const nbd = M.north_board || {};
   if ((nbd.add || []).length || (nbd.new || []).length) {
-    out += `<div class="box"><h3>北向季度持股 · 增仓 Top 10（${escT(nbd.q || "")} 对比 ${escT(nbd.prev_q || "")}）</h3>` +
+    out += `<div class="box"><h3>北向季度持股 · 增仓 Top 10（主板非 ST · 官方季度口径 · ${escT(nbd.q || "")} 对比 ${escT(nbd.prev_q || "")}）</h3>` +
       (nbd.add || []).slice(0, 10).map((x, i) => `<div class="kv"><span class="k">${i + 1}. ${escT(x.n)}（${escT(x.c)}）</span><span class="val">占总股本 ${fmt(x.prev_ratio)}% → ${fmt(x.ratio)}% · <span class="${cls(x.chg_pp)}">${x.chg_pp > 0 ? "+" : ""}${fmt(x.chg_pp)} 个百分点</span></span></div>`).join("") +
       ((nbd.new || []).length ? `<h3 style="margin-top:10px">本季新进 Top 5（上季无持股记录）</h3>` +
         (nbd.new || []).slice(0, 5).map((x, i) => `<div class="kv"><span class="k">${i + 1}. ${escT(x.n)}（${escT(x.c)}）</span><span class="val">占总股本 ${fmt(x.ratio)}% · 持股 ${fmt(x.shares_wan)} 万股</span></div>`).join("") : "") +
       srcNote("north") + `</div>`;
+  }
+  // 业绩预告榜（主板非 ST，近 90 天已披露，变动幅度为区间中值）
+  const ntc = M.notice_board || {};
+  if ((ntc.up || []).length || (ntc.down || []).length) {
+    const nrow = (x, i) => `<div class="kv"><span class="k">${i + 1}. ${escT(x.n)}（${escT(x.c)}）· ${escT(x.d)} · ${escT(x.type || "")}</span><span class="val">变动约 <span class="${cls(x.chg)}">${x.chg > 0 ? "+" : ""}${fmt(x.chg)}%</span>${x.np_yi != null ? ` · 预测净利中值 ${fmt(x.np_yi)}亿` : ""}</span></div>`;
+    out += `<div class="box"><h3>业绩预告 · 预增 Top 10（主板非 ST，近 90 天）</h3>` +
+      (ntc.up || []).slice(0, 10).map(nrow).join("") +
+      `<h3 style="margin-top:10px">业绩预告 · 预减 Top 10</h3>` +
+      (ntc.down || []).slice(0, 10).map(nrow).join("") +
+      srcNote("notice") + `</div>`;
   }
   // 解禁日历
   const uc = M.unlock_calendar || [];
