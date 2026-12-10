@@ -170,6 +170,11 @@ jobs:
       - name: Build mood.json (情绪三模块)
         run: python tools/build_mood.py --site site
 
+      # 论坛栏 forum.json（41 人静态资料 + 看盘吧席位近5日）：独立一步，
+      # 抓取失败自带线上上一期回退/缺失兜底，不拖垮整站发布
+      - name: Build forum.json (论坛栏)
+        run: python tools/build_forum.py --site site
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
