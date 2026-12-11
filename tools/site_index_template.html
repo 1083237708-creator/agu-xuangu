@@ -112,17 +112,12 @@
   table.mini td, table.mini th{padding:3px 4px; border-bottom:1px dashed #20262f; text-align:right}
   table.mini td:first-child, table.mini th:first-child{text-align:left}
   details.chgbox summary{cursor:pointer; color:var(--gold); font-size:13px}
-  #refreshDock{position:fixed; right:0; top:44%; z-index:8; display:flex;
-    flex-direction:column; align-items:flex-end; gap:6px}
-  #refreshBtn{writing-mode:vertical-rl;
-    background:rgba(20,26,36,.88); color:var(--gold); border:1px solid #3a4356;
-    border-right:0; border-radius:8px 0 0 8px; padding:10px 5px; font-size:12px;
-    letter-spacing:2px; cursor:pointer; box-shadow:0 2px 8px rgba(0,0,0,.4)}
+  /* 刷新改顶部小按钮（2026-12-11 用户要求删右侧竖排）：自动刷新为主，
+     手动按钮只占页首一小格，不挡内容。 */
+  #refreshBtn{background:var(--card); color:var(--gold); border:1px solid var(--line);
+    border-radius:999px; padding:4px 12px; font-size:12px; cursor:pointer;
+    float:right; margin-left:8px}
   #refreshBtn.busy{opacity:.55; pointer-events:none}
-  #refreshNote{writing-mode:vertical-rl; color:var(--sub); font-size:10px;
-    background:rgba(20,26,36,.75); border:1px solid #3a4356; border-right:0;
-    border-radius:8px 0 0 8px; padding:8px 3px; letter-spacing:1px;
-    line-height:1.5; max-height:46vh}
   .krow{display:flex; gap:6px; align-items:flex-start}
   .kmain{flex:1; min-width:0}
   .kchips{flex:0 0 112px; min-width:0}
@@ -167,11 +162,7 @@
   nav button.on{color:var(--gold); font-weight:700; background:none}
   nav button.on::before{content:""; position:absolute; top:0; left:50%;
     transform:translateX(-50%); width:22px; height:2.5px; border-radius:2px; background:var(--gold)}
-  /* 右侧刷新坞：深色实底金字 */
-  #refreshBtn{background:rgba(19,25,34,.94); border-color:#39445a; color:var(--gold);
-    box-shadow:0 2px 10px rgba(0,0,0,.45)}
   #refreshBtn:active{transform:scale(.96)}
-  #refreshNote{background:rgba(19,25,34,.88); border-color:#39445a; color:var(--sub)}
   /* 卡片与盒子：12px 圆角、内边距略增，层级靠底色差而非阴影 */
   .card,.box{border-radius:12px; border-color:var(--line)}
   .card{padding:11px 12px; margin-bottom:7px}
@@ -246,10 +237,7 @@
     -webkit-backdrop-filter:blur(20px) saturate(180%);
     backdrop-filter:blur(20px) saturate(180%);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.06), 0 -8px 24px -14px var(--glow-accent)}
-  #refreshBtn,#refreshNote{-webkit-backdrop-filter:blur(20px) saturate(180%);
-    backdrop-filter:blur(20px) saturate(180%)}
-  #refreshBtn{box-shadow:inset 0 1px 0 rgba(255,255,255,.08),
-    0 0 12px -2px var(--glow-accent), 0 2px 10px rgba(0,0,0,.45)}
+  #refreshBtn{box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
   /* 底栏选中态：金色淡底（工作台 nav-pill 同理），顶部金杠保留 */
   nav button.on{background:var(--accent-soft)}
   /* 面板：顶部 2px 渐变光带 + 金调淡洗 + 内高光柔影（工作台分区光带移植） */
@@ -290,7 +278,7 @@
     .perpop{background:var(--card2)}
   }
   @media (prefers-reduced-transparency:reduce){
-    header,nav,#refreshBtn,#refreshNote,.perpop{-webkit-backdrop-filter:none; backdrop-filter:none}
+    header,nav,#refreshBtn,.perpop{-webkit-backdrop-filter:none; backdrop-filter:none}
     header,nav{background:rgba(10,13,18,.97)}
   }
   /* 布局对齐轮（2026-12-10）：与血洗上证工作台同款 7 页签 + 折叠区 +
@@ -314,9 +302,26 @@
     font-size:12px; cursor:pointer; margin-left:8px}
   nav button{font-size:13px; padding:11px 0 9px}
 </style>
+<style>
+  /* 设计同步轮（2026-12-11，对齐血洗上证工作台）：按钮分级（主=金实心/
+     次=描边/小胶囊）、分段控件凹槽、折叠抽屉头、诊断卡与详情K线优先。
+     只改表现层，数据/口径不动。 */
+  .xtabs{background:var(--card); border:1px solid var(--line); border-radius:12px; padding:3px; gap:3px}
+  .xtabs button{border:0; border-radius:9px; background:transparent; min-height:40px}
+  .xtabs button.on{background:linear-gradient(135deg,#f0b90b,#e8c35a); color:#0b0e13; box-shadow:0 4px 14px -4px var(--glow-gold)}
+  .pill{min-height:32px; display:inline-flex; align-items:center; padding:2px 12px}
+  .morebtn{border-radius:10px; min-height:44px; font-weight:600}
+  .fold-head{min-height:44px}
+  .diaggrid .box{border-radius:14px; padding:12px}
+  #detailBack button{min-height:40px; padding:6px 18px}
+  .kfirst{border-color:rgba(240,185,11,.45)}
+  button,.pill{transition:transform .12s var(--ease-out), background-color .15s}
+  button:active{transform:scale(.98)}
+  @media (prefers-reduced-motion:reduce){button,.pill{transition:none} button:active{transform:none}}
+</style>
 </head>
 <body>
-<header><button id="hdrSearch" onclick="switchView('search')">搜索个股</button><div class="idxrow" id="idxrow"></div><div class="muted" id="lqStat" style="font-size:11px;padding:0 2px"></div><div class="muted" id="rqStat" style="font-size:11px;padding:0 2px"></div></header>
+<header><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据（平时自动刷新，不用手动点）">刷新</button><button id="hdrSearch" onclick="switchView('search')">搜索个股</button><div class="idxrow" id="idxrow"></div><div class="muted" id="lqStat" style="font-size:11px;padding:0 2px"></div><div class="muted" id="rqStat" style="font-size:11px;padding:0 2px"></div></header>
 <main>
   <section class="view" id="v-home"></section>
   <div id="homeIntraWrap" style="display:none"><h2 class="sec" style="margin-top:20px">盘中 · 资金与情绪 <button type="button" class="morebtn" style="display:inline-block;width:auto;padding:2px 12px;margin:0 0 0 8px" aria-expanded="false" onclick="toggleHomeIntra(this)">展开</button></h2><section class="view" id="v-intra" style="display:none"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></section></div>
@@ -344,7 +349,6 @@
   <div id="detailBack"><button onclick="switchView(prevView)">← 返回</button></div>
   <section class="view" id="v-detail"></section>
 </main>
-<div id="refreshDock"><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据并重渲染全站">刷新数据</button><div id="refreshNote">报价约 1 秒轮询（源约3秒一跳）自动刷新、盘中快照约每 1 分钟自动更新，不用手动刷新</div></div>
 <footer id="foot"></footer>
 <nav>
   <button data-v="home" class="on">总览</button>
@@ -898,15 +902,18 @@ function diagCard(x, det, kind){
   const liveAttr = kind === "ov" ? ` data-ov="${escT(x.code)}"` : ` data-rq="${escT(x.code)}"`;
   const pAttr = kind === "ov" ? "data-ov-p" : "data-rq-p";
   const cAttr = kind === "ov" ? "data-ov-c" : "data-rq-c";
-  const dateTxt = x.tz ? escT(x.tz) : (x.dataDate ? "日线 " + escT(x.dataDate) : "");
+  const dateTxt = kind === "ov"
+    ? (x.tz ? escT(x.tz) : (x.dataDate ? "日线 " + escT(x.dataDate) : ""))
+    : "直连报价加载中";
   return `<div class="box" style="margin-bottom:0;${has ? "cursor:pointer" : ""}"${liveAttr} ${has ? `onclick="openIndexDetail('${x.code}')"` : ""}>
-    <div style="display:flex;justify-content:space-between;align-items:baseline"><b>${escT(x.name)}</b><span class="muted">${dateTxt}</span></div>
+    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px"><b>${escT(x.name)}</b><span class="muted" style="font-size:11px;text-align:right" ${kind === "ov" ? "" : "data-rq-date"}>${dateTxt}</span></div>
     <div style="font-size:20px;font-weight:800" class="${cls(chg)}"><span ${pAttr}>${price == null ? "—" : fmt(price)}</span> <span style="font-size:13px" class="${cls(chg)}" ${cAttr}>${chg == null ? "—" : sgn(chg)}</span>${x.score != null ? ` <span style="font-size:13px;color:${scoreColor(x.score)}">评分 ${x.score}</span>` : ""}</div>
     ${price == null && x.missing ? `<div class="muted" data-ov-miss style="line-height:1.7;margin-top:4px">${escT(x.missing)}</div>` : `
     <div class="muted" style="line-height:1.7">5日 <span class="${cls(x.chg5)}">${x.chg5 == null ? "—" : sgn(x.chg5)}</span> · 20日 <span class="${cls(x.chg20)}">${x.chg20 == null ? "—" : sgn(x.chg20)}</span> · 60日 <span class="${cls(x.chg60)}">${x.chg60 == null ? "—" : sgn(x.chg60)}</span><br>
     量比 ${x.volRatio == null ? "—" : fmt(x.volRatio)} · ${x.aboveMa250 == null ? "MA250 —" : (x.aboveMa250 ? "MA250上方" : "MA250下方")} · 位置 ${x.posZone ? escT(x.posZone) + " " + x.pos : "积累中"}</div>
     <div style="margin:4px 0">${(x.tags || []).map(t => `<span class="pill">${escT(t)}</span>`).join("")}</div>
     <div class="t">建议：<b>${escT(x.advice || "")}</b></div>
+    ${kind !== "ov" && x.dataDate ? `<div class="muted" style="margin-top:2px;font-size:11px">评分日线截至 ${escT(x.dataDate)}（现价为上方直连报价口径）</div>` : ""}
     ${x.missing ? `<div class="muted" data-ov-miss style="margin-top:2px;line-height:1.6">${escT(x.missing)}</div>` : ""}
     ${has ? '<div class="muted" style="margin-top:2px">点开看 K 线与理论详情 ›</div>' : ""}`}</div>`;
 }
@@ -2242,8 +2249,9 @@ function updateChips(dailyIdx, visStartD){
     stats.innerHTML = '<span class="muted">逐日换手数据缺失（流通股本未取到），筹码峰不重算</span>';
     return;
   }
-  const end = cs.c.length - k.c.length + dailyIdx;
-  const csStart = Math.max(0, cs.c.length - k.c.length + (visStartD || 0));
+  const kEff = k.c.length - (curData._liveAppended ? 1 : 0);
+  const end = Math.min(cs.c.length - 1, cs.c.length - kEff + dailyIdx);
+  const csStart = Math.max(0, cs.c.length - kEff + (visStartD || 0));
   if (end < 19) {
     stats.innerHTML = '<span class="muted">该日之前样本不足 20 日，筹码缺失</span>';
     return;
@@ -3427,8 +3435,17 @@ function renderDetail(){
       <span style="font-size:26px;font-weight:800" class="${cls(s.chg)}" data-lq-pc><span data-lq-p>${fmt(s.close)}</span></span>
       <span class="chg ${cls(s.chg)}" style="font-size:15px" data-lq-c>${sgn(s.chg)}</span>
       <span class="lean" style="color:${scoreColor(sc.c)}">${sc.lean}</span>
-      <span class="muted">数据日期 ${s.data_date || s.date}${s.fresh === "live" ? "（日线源滞后，已用实时行情合成当日）" : (s.fresh === "stale" ? "（日线源滞后，此为数据实际日期）" : "")}</span>
+      <span class="muted">现价为直连报价（见右侧时间）· 评分/日线截至 ${s.data_date || s.date}${s.fresh === "live" ? "（构建已合成当日）" : (s.fresh === "stale" ? "（日线源滞后）" : "")} · K线最后一根盘中用直连价补当日（标注盘中）</span>
       <span class="muted" id="lqStatD" style="font-size:11px"></span></div>
+    <div class="box kfirst"><h3>K 线图（打开先看K线 · 筹码峰右侧可开关）</h3>
+    <div class="perbar" id="perbar"></div>
+    <div class="krow"><div class="kmain">
+      <div class="kinfo" id="kinfo"></div>
+      <div id="karea"></div>
+      <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div>
+    </div><div class="kchips" id="kchips"></div></div>
+    <div class="muted" id="knote" style="margin-top:4px;line-height:1.6"></div>
+    <div id="gannbox"></div></div>
     <div class="grid">
       <div class="cell"><div class="k">今开</div><div class="v">${fmt(s.open)}</div></div>
       <div class="cell"><div class="k">最高</div><div class="v up">${fmt(s.high)}</div></div>
@@ -3451,15 +3468,6 @@ function renderDetail(){
     </div>
     ${fundHtml(s)}
     ${refHtml(s)}
-    <div class="box"><h3>K 线图</h3>
-    <div class="perbar" id="perbar"></div>
-    <div class="krow"><div class="kmain">
-      <div class="kinfo" id="kinfo"></div>
-      <div id="karea"></div>
-      <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div>
-    </div><div class="kchips" id="kchips"></div></div>
-    <div class="muted" id="knote" style="margin-top:4px;line-height:1.6"></div>
-    <div id="gannbox"></div></div>
     <div id="judgeBox"><div class="box"><h3>分时 · 盘口判读（规则打分）</h3><div class="muted">分时数据加载中…</div></div></div>
     ${lvlHtml(s)}
     ${tplanHtml(s)}
@@ -3514,8 +3522,18 @@ function renderIndexDetail(){
     <div style="display:flex;align-items:baseline;gap:10px;margin:0 2px 10px;flex-wrap:wrap" data-lq="${escT(s.code)}">
       <span style="font-size:26px;font-weight:800" class="${cls(s.chg)}" data-lq-pc><span data-lq-p>${fmt(s.close)}</span></span>
       <span class="chg ${cls(s.chg)}" style="font-size:15px" data-lq-c>${sgn(s.chg)}</span>
-      <span class="muted">数据日期 ${escT(s.date)}</span>
+      <span class="muted">现价为直连报价（见右侧时间）· 评分/日线截至 ${escT(s.date)} · K线最后一根盘中用直连价补当日</span>
       <span class="muted" id="lqStatI" style="font-size:11px"></span></div>
+    <div class="box kfirst"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA1/5/10/20/30/60）</h3>
+    <div class="perbar" id="idxperbar"></div>
+    <div class="krow"><div class="kmain">
+      <div class="kinfo" id="kinfo"></div>
+      <canvas class="chart" id="kcv"></canvas>
+      <div id="idxkbtns"></div>
+    </div><div class="kchips" id="kchips"></div></div>
+    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收；周 / 月线由日线在前端聚合，近30/60/120 为当前周期根数；右侧筹码峰可开关（周期栏「筹码峰」，关则 K 线全宽），开启时按当前可见区间实时重算（模型估算）</div>
+    <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div>
+    <div id="gannbox"></div></div>
     <div class="grid">
       <div class="cell"><div class="k">今开</div><div class="v">${fmt(s.open)}</div></div>
       <div class="cell"><div class="k">最高</div><div class="v up">${fmt(s.high)}</div></div>
@@ -3531,16 +3549,6 @@ function renderIndexDetail(){
       <div style="line-height:1.7">建议：<b>${escT(dg.advice)}</b></div>
       <div class="muted" style="line-height:1.7">量价：${escT(dg.vp_state || "—")} · 量分 ${dg.vol_score ?? "—"} · ${dg.above_ma60 ? "MA60 上方" : "MA60 下方"}${dg.ind_bull != null ? ` · 指标 多${dg.ind_bull}/空${dg.ind_bear}` : ""}</div>
       <div style="margin-top:4px">${(dg.tags || []).map(t => `<span class="pill">${escT(t.name)}${t.dir > 0 ? " ▲多" : (t.dir < 0 ? " ▼空" : " ●")}</span>`).join("")}</div></div>` : ""}
-    <div class="box"><h3>K 线（近 ${s.k ? s.k.c.length : 0} 日 · MA5/10/20/60）</h3>
-    <div class="perbar" id="idxperbar"></div>
-    <div class="krow"><div class="kmain">
-      <div class="kinfo" id="kinfo"></div>
-      <canvas class="chart" id="kcv"></canvas>
-      <div id="idxkbtns"></div>
-    </div><div class="kchips" id="kchips"></div></div>
-    <div class="muted" style="margin-top:4px">手指按住图上左右滑动（或鼠标移动），十字线查看任意一天的开 / 高 / 低 / 收；周 / 月线由日线在前端聚合，近30/60/120 为当前周期根数；右侧筹码峰可开关（周期栏「筹码峰」，关则 K 线全宽），开启时按当前可见区间实时重算（模型估算）</div>
-    <div id="subctl"></div><div id="subhint" class="muted" style="color:var(--gold)"></div><div id="subs"></div>
-    <div id="gannbox"></div></div>
     ${lvlHtml(s)}
     <div class="box"><h3>四论研判</h3>${thsHtml(s)}</div>
     ${structHtml(s)}
@@ -4198,7 +4206,7 @@ async function loadMainIndex(first){
     switchView("home");
   }
   $("#foot").innerHTML = `数据主体为当日收盘后静态快照；交易时段（09:15–11:30 / 13:00–15:00）列表与总览的价格/涨跌幅经页面直连腾讯 qt 行情约 1 秒轮询（源约3秒一跳）自动就地覆盖（失败退避、隐藏暂停、切回前台立即拉，不用手动刷新）、详情现价约 1 秒轮询（源约3秒一跳）直连、分时约 2 秒追加新点并入最新价（列表与详情同源同报价时间，页首状态行标注报价时间与刷新间隔；盘前标待开盘、午间标休市定版于 11:30、收盘后标定版于 15:00，非交易时段停轮询；覆盖只改价格字段，不重算评分）· 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法六十五式/资金综合评分 + 情绪/外围/板块决策（板块与强势股均可点开看数据）/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；预生成覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板综合 Top 50 ∪ 专区成交额 Top 50，其余个股详情页打开时经腾讯 ifzq 实时现拉，全市场可用）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线；分时图下方同样可叠加 MACD/KDJ/RSI 副图，最多 4 个）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金等个股概念如实标不适用；筹码峰后以成交量分布模型估算提供，见指数筹码峰轮）/ 分类榜单独立页签（每类 Top 10，分组平铺选择）/ 盘中资金情绪精简版（指数/宽度/涨跌停/板块资金/封单榜 Top 10/成交额 Top 10）/ ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 10 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（六十五式白话卡 + 综合分构成公示）· 非主板（底部导航最后一栏，独立页签）：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析与同套榜单，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 1 秒轮询（源约3秒一跳）自动刷新（失败退避重试、回落上一批报价/快照，收盘后为收盘价）· ROUND7 新增：个股参考数据区（限售解禁含大额解禁风险提示/股东增减持/机构调研/盈利预测（标注机构预测非公司承诺）/融资融券/公司回购/股权质押/所属概念，均标来源、缺失标暂无数据，与基本面同区）+ 总览参考数据区（融资余额走势（交易所官方，沪深京合计）/连板梯队（首封/末封/炸板/封单额/换手/近N日涨停统计，涨停原因来自 zzshare 盘后归因、取不到标缺失）/到期分格（解禁与业绩预告披露按今日/明日/3天内/本周内分格）/概念板块榜（与行业口径并列不混）/机构调研热度/解禁日历/高质押榜/个股热度榜（东财人气榜）/金十宏观历史最近公布；券商金股无免费稳定源，未接入并如实标注；增减持为东财董监高口径（重要股东口径免费源未找到，页面已标注））· 侦察整合轮新增：个股股东户数/筹码集中度（详情页 + 户数骤降/骤增榜，集中度标签为本站按环比划分）/ 北向季度持股（官方季度口径，2024-08 起仅季度披露，详情页 + 增仓/新进榜，不用日频估算）/ 连板生态细口径（分层晋级率/昨日涨停红盘率/断板反馈/炸板率 5 日/空间板分位/梯队断层，与梯队同源同页）/ 行业轮动评分 + 风格温度计（总览，评分方法在板块内公示）/ 战法库扩至六十五式（每式白话卡，胜率为历史样本统计不代表未来）· 情绪页（独立页签）：短线情绪温度计（固定阈值打分：涨停档/连板档/炸板反向档，五阶段，页面明示「情绪状态描述，非择时信号」；赚钱效应细分含晋级率分档/昨涨停溢价/高位断板/昨炸板今表现，连板天梯）+ 中长期估值（股债性价比 ERP=100÷中证全指滚动PE−10年国债收益率，分位靠逐日积累、不足标积累中；宽基 PE/PB 全历史分位为乐咕月频口径）+ 简化恐贪（QVIX 近3年分位反向/融资买入占比/创新高占比，分位不足的维度只展示不计入合成）+ 题材计票与集中度 HHI（zzshare 板块归因，缺失降级行业计票）/ 龙虎榜净买额 / 两融余额 5 日变化；温度历史与条件收益回溯自上线日起逐日积累 · 实战判读轮新增：个股详情「交易计划（大阳线锚点）」卡（「单阳不破」口径：近60日最近一根涨幅≥7%+量比≥1.5 的大阳线定锚，三档参考位 = 开盘价/实体一半（开+收）/2/收盘价，止损 = 锚点日低点（跌破改近10日低点），止盈 = 近20日高点×1.02，盈亏比 <2 标不达标（参考 StockDecision 规范门槛）；无锚点如实显示暂无锚点）+「分时·盘口判读」卡（规则打分：分时五项 = 均价线时间占比/量价配合/高点回落/现价 vs 均价线/量能结构（早尾盘成交占比阈值借鉴 MIT 开源技能 a-stock-analysis），盘口四项 = 委比（五档自算，附加权委比）/买一卖一量比（单档 ≥1 万手标大单）/日内位置/量比换手；全市场覆盖：头部集随盘中快照约 1 分钟刷新，其余个股打开详情时经腾讯 ifzq 实时现拉现算（同一判读规则）、收盘后为终盘判读，腾讯五档快照口径非 Level-2）· 盘口轮新增：个股详情分时图右侧并排盘口面板（买卖五档随页面直连腾讯行情约 1 秒轮询（源约3秒一跳）更新、委比/委差五档自算、分笔成交最近 60 笔（列表可上下滑动）、主动买入/卖出金额与净额 = 腾讯分笔按方向 B/S 全日聚合（连续竞价口径、盘后定价不计，标注「分笔聚合估算」，分笔为约 3 秒聚合非逐笔）；分时线盘中约 2 秒经 ifzq 现拉整段刷新，非交易时段不轮询；十档已查免费源（腾讯/新浪/东财 push2 字段表/交易所官方快照）均只到五档，十档属付费 Level-2，未提供、不编造）· 同步轮（2026-12-10，对齐侧边栏工作台当日改动）：盘中并入总览（底部导航取消「盘中」栏，内容在总览下方）/ 个股筹码峰可开关（关则 K 线全宽）/ K 线近30·60·120 一键区间 / 分笔成交最近 60 笔可滑动 / 分时均价量纲防御（均价偏离现价超 15% 自动改用分钟价累计均值，不再压平价格线）/ 指数详情加日·周·月周期切换（真重绘）与近30·60·120 区间 · 指数筹码峰轮（2026-12-10）：指数详情 K 线右侧加筹码峰（周期栏可开关，关则 K 线全宽；按可见区间实时重算）——指数无换手/流通数据，以指数日线成交量占比代替换手率、与个股同一衰减模型估算获利比例/平均成本，页面明标「模型估算」，非真实筹码 · 布局对齐轮（2026-12-10）：底部导航改与血洗上证工作台同款 7 栏（总览/选股/ETF/消息/情绪/国家队/非主板），分类榜/策略库/龙虎榜/搜索并入「选股」内页签，新闻流独立「消息」栏，个股详情点股票进入、顶部返回；各栏长区块默认折叠、长列表先显前 10 条点「展开更多」，数据与功能不变 · 论坛栏（2026-12-10，与血洗上证工作台对应）：底部导航第 8 栏，41 人五组折叠（龙虎榜游资派/复利杯/淘股吧派/雪球技术派/抖音小红书派，冠军置顶带徽章），龙虎榜派带近 5 个交易日席位记录（看盘吧，盘后披露非盘中实时，席位对应真人是市场俗称非官方确认，买入/卖出总额该源未拆分标缺失；比赛持仓快照抓不到标缺失）· 同步轮（2026-12-10，对齐血洗上证工作台 6 项增量）：总览 16 指数诊断卡（5/20/60日/量比/MA250/120日位置/0-100规则评分/主流形态标签，国证2000 sz399303 经新浪/腾讯双源核实）+ 海外 15 指数（新浪全球行情现价、港美腾讯历史、欧亚 7 个逐日积累标缺失、时区标注）/ 行业状态分档·共振·规则建议 + 顶部市场方向条（主要指数评分均值，行业为同花顺口径非申万）/ 股债利差 ERP 轨道 MA20±2σ 进离场参考（样本不足标积累中）/ 情绪周期五阶段判定卡 / ETF 买卖点信号（成交额前60，主流指标状态+持续天数、双均线MA10/30持仓与收益，不做260组全组合）；建议均为规则模板，不进选股评分 · 整改同步轮（2026-12-11，对齐血洗上证工作台）：报价约 1 秒轮询（源约3秒一跳）/分时约 2 秒自动轮询（失败退避、隐藏暂停、不用手动刷新）/ 国证2000（sz399303）实时+诊断 / 指数诊断 16 与海外 15 改常用 6 网格在外、其余折叠展开 / 顶部指数条·大盘区·诊断卡同源同值 / 海外 15 部分失败逐卡标注、已取到计数 / 总览合并缩短（板块与资金一折叠区、盘中默认折叠）、取消总览新闻（消息栏保留）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法六十五式/资金综合评分 + 情绪/外围/板块决策（板块与强势股均可点开看数据）/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；预生成覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板综合 Top 50 ∪ 专区成交额 Top 50，其余个股详情页打开时经腾讯 ifzq 实时现拉，全市场可用）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线；分时图下方同样可叠加 MACD/KDJ/RSI 副图，最多 4 个）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金等个股概念如实标不适用；筹码峰后以成交量分布模型估算提供，见指数筹码峰轮）/ 分类榜单独立页签（每类 Top 10，分组平铺选择）/ 盘中资金情绪精简版（指数/宽度/涨跌停/板块资金/封单榜 Top 10/成交额 Top 10）/ ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 10 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（六十五式白话卡 + 综合分构成公示）· 非主板（底部导航最后一栏，独立页签）：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析与同套榜单，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 1 秒轮询（源约3秒一跳）自动刷新（失败退避重试、回落上一批报价/快照，收盘后为收盘价）· ROUND7 新增：个股参考数据区（限售解禁含大额解禁风险提示/股东增减持/机构调研/盈利预测（标注机构预测非公司承诺）/融资融券/公司回购/股权质押/所属概念，均标来源、缺失标暂无数据，与基本面同区）+ 总览参考数据区（融资余额走势（交易所官方，沪深京合计）/连板梯队（首封/末封/炸板/封单额/换手/近N日涨停统计，涨停原因来自 zzshare 盘后归因、取不到标缺失）/到期分格（解禁与业绩预告披露按今日/明日/3天内/本周内分格）/概念板块榜（与行业口径并列不混）/机构调研热度/解禁日历/高质押榜/个股热度榜（东财人气榜）/金十宏观历史最近公布；券商金股无免费稳定源，未接入并如实标注；增减持为东财董监高口径（重要股东口径免费源未找到，页面已标注））· 侦察整合轮新增：个股股东户数/筹码集中度（详情页 + 户数骤降/骤增榜，集中度标签为本站按环比划分）/ 北向季度持股（官方季度口径，2024-08 起仅季度披露，详情页 + 增仓/新进榜，不用日频估算）/ 连板生态细口径（分层晋级率/昨日涨停红盘率/断板反馈/炸板率 5 日/空间板分位/梯队断层，与梯队同源同页）/ 行业轮动评分 + 风格温度计（总览，评分方法在板块内公示）/ 战法库扩至六十五式（每式白话卡，胜率为历史样本统计不代表未来）· 情绪页（独立页签）：短线情绪温度计（固定阈值打分：涨停档/连板档/炸板反向档，五阶段，页面明示「情绪状态描述，非择时信号」；赚钱效应细分含晋级率分档/昨涨停溢价/高位断板/昨炸板今表现，连板天梯）+ 中长期估值（股债性价比 ERP=100÷中证全指滚动PE−10年国债收益率，分位靠逐日积累、不足标积累中；宽基 PE/PB 全历史分位为乐咕月频口径）+ 简化恐贪（QVIX 近3年分位反向/融资买入占比/创新高占比，分位不足的维度只展示不计入合成）+ 题材计票与集中度 HHI（zzshare 板块归因，缺失降级行业计票）/ 龙虎榜净买额 / 两融余额 5 日变化；温度历史与条件收益回溯自上线日起逐日积累 · 实战判读轮新增：个股详情「交易计划（大阳线锚点）」卡（「单阳不破」口径：近60日最近一根涨幅≥7%+量比≥1.5 的大阳线定锚，三档参考位 = 开盘价/实体一半（开+收）/2/收盘价，止损 = 锚点日低点（跌破改近10日低点），止盈 = 近20日高点×1.02，盈亏比 <2 标不达标（参考 StockDecision 规范门槛）；无锚点如实显示暂无锚点）+「分时·盘口判读」卡（规则打分：分时五项 = 均价线时间占比/量价配合/高点回落/现价 vs 均价线/量能结构（早尾盘成交占比阈值借鉴 MIT 开源技能 a-stock-analysis），盘口四项 = 委比（五档自算，附加权委比）/买一卖一量比（单档 ≥1 万手标大单）/日内位置/量比换手；全市场覆盖：头部集随盘中快照约 1 分钟刷新，其余个股打开详情时经腾讯 ifzq 实时现拉现算（同一判读规则）、收盘后为终盘判读，腾讯五档快照口径非 Level-2）· 盘口轮新增：个股详情分时图右侧并排盘口面板（买卖五档随页面直连腾讯行情约 1 秒轮询（源约3秒一跳）更新、委比/委差五档自算、分笔成交最近 60 笔（列表可上下滑动）、主动买入/卖出金额与净额 = 腾讯分笔按方向 B/S 全日聚合（连续竞价口径、盘后定价不计，标注「分笔聚合估算」，分笔为约 3 秒聚合非逐笔）；分时线盘中约 2 秒经 ifzq 现拉整段刷新，非交易时段不轮询；十档已查免费源（腾讯/新浪/东财 push2 字段表/交易所官方快照）均只到五档，十档属付费 Level-2，未提供、不编造）· 同步轮（2026-12-10，对齐侧边栏工作台当日改动）：盘中并入总览（底部导航取消「盘中」栏，内容在总览下方）/ 个股筹码峰可开关（关则 K 线全宽）/ K 线近30·60·120 一键区间 / 分笔成交最近 60 笔可滑动 / 分时均价量纲防御（均价偏离现价超 15% 自动改用分钟价累计均值，不再压平价格线）/ 指数详情加日·周·月周期切换（真重绘）与近30·60·120 区间 · 指数筹码峰轮（2026-12-10）：指数详情 K 线右侧加筹码峰（周期栏可开关，关则 K 线全宽；按可见区间实时重算）——指数无换手/流通数据，以指数日线成交量占比代替换手率、与个股同一衰减模型估算获利比例/平均成本，页面明标「模型估算」，非真实筹码 · 布局对齐轮（2026-12-10）：底部导航改与血洗上证工作台同款 7 栏（总览/选股/ETF/消息/情绪/国家队/非主板），分类榜/策略库/龙虎榜/搜索并入「选股」内页签，新闻流独立「消息」栏，个股详情点股票进入、顶部返回；各栏长区块默认折叠、长列表先显前 10 条点「展开更多」，数据与功能不变 · 论坛栏（2026-12-10，与血洗上证工作台对应）：底部导航第 8 栏，41 人五组折叠（龙虎榜游资派/复利杯/淘股吧派/雪球技术派/抖音小红书派，冠军置顶带徽章），龙虎榜派带近 5 个交易日席位记录（看盘吧，盘后披露非盘中实时，席位对应真人是市场俗称非官方确认，买入/卖出总额该源未拆分标缺失；比赛持仓快照抓不到标缺失）· 同步轮（2026-12-10，对齐血洗上证工作台 6 项增量）：总览 16 指数诊断卡（5/20/60日/量比/MA250/120日位置/0-100规则评分/主流形态标签，国证2000 sz399303 经新浪/腾讯双源核实）+ 海外 15 指数（新浪全球行情现价、港美腾讯历史、欧亚 7 个逐日积累标缺失、时区标注）/ 行业状态分档·共振·规则建议 + 顶部市场方向条（主要指数评分均值，行业为同花顺口径非申万）/ 股债利差 ERP 轨道 MA20±2σ 进离场参考（样本不足标积累中）/ 情绪周期五阶段判定卡 / ETF 买卖点信号（成交额前60，主流指标状态+持续天数、双均线MA10/30持仓与收益，不做260组全组合）；建议均为规则模板，不进选股评分 · 整改轮2（2026-12-11）：诊断/列表/详情现价前端直连覆盖含午间/收盘定版（每60秒核对）、报价日期与评分日线日期分开标注、详情K线置顶（价格头+K线+筹码峰右侧，参考数据在下）且盘中补当日K、删右侧竖排刷新改顶部小按钮、按钮分级/分段设计与工作台同步 · 整改同步轮（2026-12-11，对齐血洗上证工作台）：报价约 1 秒轮询（源约3秒一跳）/分时约 2 秒自动轮询（失败退避、隐藏暂停、不用手动刷新）/ 国证2000（sz399303）实时+诊断 / 指数诊断 16 与海外 15 改常用 6 网格在外、其余折叠展开 / 顶部指数条·大盘区·诊断卡同源同值 / 海外 15 部分失败逐卡标注、已取到计数 / 总览合并缩短（板块与资金一折叠区、盘中默认折叠）、取消总览新闻（消息栏保留）· 仅供研究，不构成投资建议`;
 }
 
 /* ---------- 全站一键刷新（侧边悬浮按钮）：重拉最新已发布数据 ----------
@@ -4250,7 +4258,7 @@ async function refreshAll(){
   const now = new Date();
   const hh = String(now.getHours()).padStart(2, "0");
   const mm = String(now.getMinutes()).padStart(2, "0");
-  setRefreshBtn("已刷新 " + hh + ":" + mm, false);
+  setRefreshBtn("刷新 ✓" + hh + ":" + mm, false);
   requestAnimationFrame(() => window.scrollTo(0, y));
 }
 
@@ -4267,8 +4275,10 @@ function lqNowCST(){ const n = new Date(); return new Date(n.getTime() + (8 * 60
 function lqSession(){
   const c = lqNowCST(), day = c.getDay(), m = c.getHours() * 60 + c.getMinutes();
   if (day < 1 || day > 5) return "closed";
-  if (m < 570) return "pre";           /* 09:30 前：只有昨收 */
-  if (m <= 900) return "open";         /* 09:30–15:00（含午休，价不动） */
+  if (m < 555) return "pre";           /* 09:15 前：只有昨收 */
+  if (m <= 690) return "open";         /* 09:15–11:30（含集合竞价） */
+  if (m < 780) return "lunch";         /* 午间：取一次 11:30 定版 */
+  if (m <= 900) return "open";         /* 13:00–15:00 */
   return "closed";
 }
 function lqStatus(txt){
@@ -4302,7 +4312,10 @@ function lqApply(sym, parts){
   /* 同源同值：直连报价同步写入列表覆盖层缓存并贴回顶部/大盘/
      诊断卡（data-rq），保证同一指数三处同值。 */
   try {
-    RQ.map[sym] = {p: price, chg: pct};
+    const _qt = String(parts[30] || "");
+    const _qs = _qt.length >= 14 ? _qt.slice(0,4)+"-"+_qt.slice(4,6)+"-"+_qt.slice(6,8)+" "+_qt.slice(8,10)+":"+_qt.slice(10,12)+":"+_qt.slice(12,14) : "";
+    RQ.map[sym] = {p: price, chg: pct, stamp: _qs};
+    if (_qs > RQ.lastStamp) RQ.lastStamp = _qs;
     rqPaint(sym);
   } catch (e) { /* 覆盖层尚未初始化时跳过，下一轮自动贴回 */ }
   /* 个股详情分时：最新价并入当日分时线尾端（同分钟替换、跨分钟追加） */
@@ -4315,10 +4328,56 @@ function lqApply(sym, parts){
       else if (hhmm > m.t[last]) { m.t.push(hhmm); m.c.push(price); m.v.push(0); renderKChart(); }
     }
   }
+  /* 盘中当日 K：详情日线只到上一交易日时用直连报价补当日一根（开/高/
+     低/收=今开/最高/最低/现价），已含当日则更新最后一根；周/月/年由
+     日线聚合自动跟上。MA 数组同步重算尾值，筹码峰仍按快照日线口径。 */
+  try { liveBarApply(sym, parts, price); } catch (e) {}
   /* 盘口面板五档同 payload 更新（盘口轮）：同一响应的 9~28 字段即
      五档买卖盘，面板可见时才写 DOM，不额外发请求。 */
   bkApplyQuote(sym, parts);
   return true;
+}
+
+function liveBarApply(sym, parts, price){
+  if (!curData || !curData.k || !curData.k.fd) return;
+  const isStock = curKind === "stock" && cur === sym;
+  const isIndex = curKind === "index" && IDXCUR === sym;
+  if (!isStock && !isIndex) return;
+  const qt = String(parts[30] || "");
+  if (qt.length < 14) return;
+  const qd = qt.slice(0,4)+"-"+qt.slice(4,6)+"-"+qt.slice(6,8);
+  const k = curData.k, n = k.c.length;
+  if (!n) return;
+  const lastD = k.fd[n-1];
+  if (qd < lastD) return;
+  const o = parseFloat(parts[5]) || price, h = parseFloat(parts[33]) || price,
+        l = parseFloat(parts[34]) || price, v = parseFloat(parts[6]) || 0;
+  let changed = false;
+  if (qd === lastD) {
+    if (k.c[n-1] !== price || k.h[n-1] < h || k.l[n-1] > l) {
+      k.c[n-1] = price; k.h[n-1] = Math.max(k.h[n-1], h, price);
+      k.l[n-1] = Math.min(k.l[n-1], l, price); if (v) k.v[n-1] = v;
+      changed = true;
+    }
+    curData._liveBarDate = qd;
+  } else {
+    k.fd.push(qd); k.d.push(qd.slice(5)); k.o.push(o); k.h.push(Math.max(h,price));
+    k.l.push(Math.min(l,price)); k.c.push(price); k.v.push(v);
+    ["ma5","ma10","ma20","ma60"].forEach(f => { if (Array.isArray(k[f])) k[f].push(null); });
+    curData._liveAppended = true; curData._liveBarDate = qd; changed = true;
+  }
+  if (!changed) return;
+  // MA 尾值按含盘中K的收盘重算（MA1/5/10/20/30/60 口径不变）
+  [5,10,20,60].forEach(w => {
+    const f = "ma"+w; if (!Array.isArray(k[f])) return;
+    const m = k.c.length;
+    k[f][m-1] = m >= w ? Math.round(k.c.slice(m-w).reduce((a,b)=>a+b,0)/w*100)/100 : null;
+  });
+  const note = document.getElementById("knote");
+  if (isStock && typeof KP !== "undefined" && DAILY_FAMILY.includes(KP.mode)) renderKChart();
+  else if (isIndex) renderIndexChart();
+  if (note && !note.textContent.includes("盘中当日K"))
+    note.textContent += " 最后一根为直连报价合成的盘中当日K（" + qd + "，收=现价 " + price.toFixed(2) + "）。";
 }
 function lqSchedule(){
   clearTimeout(LQ.timer);
@@ -4356,9 +4415,9 @@ function lqTick(){
     if (any) {
       LQ.fails = 0;
       const c = lqNowCST(), p2 = n => String(n).padStart(2, "0");
-      const ts = p2(c.getHours()) + ":" + p2(c.getMinutes()) + ":" + p2(c.getSeconds());
+      const ts = c.getFullYear() + "-" + p2(c.getMonth()+1) + "-" + p2(c.getDate()) + " " + p2(c.getHours()) + ":" + p2(c.getMinutes()) + ":" + p2(c.getSeconds());
       if (sess === "open") lqStatus("页面直连，约 1 秒轮询（源约3秒一跳）自动刷新 · 分时约 2 秒追加 · " + ts);
-      else { LQ.doneSess = sess + c.getDate(); lqStatus(sess === "pre" ? "未开盘 · 显示昨收（直连）" : "已收盘 · 直连价为收盘价（" + ts + "）"); }
+      else { LQ.doneSess = sess + c.getDate(); lqStatus(sess === "pre" ? "未开盘 · 显示昨收（直连 " + ts + "）" : sess === "lunch" ? "午间休市 · 直连报价定版（" + ts + "）" : "已收盘 · 直连价为收盘价（" + ts + "）"); }
     } else lqFail();
     lqSchedule();
   };
@@ -4566,7 +4625,7 @@ setInterval(() => {
    收盘后=定版于 15:00、周末=休市。详情分时追加分钟点由既有 LQ 承担
    （约 1 秒轮询（源约3秒一跳）把最新价同分钟替换/跨分钟追加，另有 BKTF 约 2 秒整段现拉），
    本层不重复实现。静态站无服务端推送，这已是浏览器端直连的上限。 */
-const RQ = {map: {}, fails: 0, stopped: false, lastTs: "", timer: null, busy: false};
+const RQ = {map: {}, fails: 0, stopped: false, lastTs: "", lastStamp: "", timer: null, busy: false};
 function rqSession(){
   const c = lqNowCST(), day = c.getDay(), m = c.getHours() * 60 + c.getMinutes();
   if (day < 1 || day > 5) return "weekend";
@@ -4583,10 +4642,10 @@ function rqStatus(){
   let txt;
   if (RQ.fails > 0 && s === "open") txt = "列表实时覆盖：直连暂时失败，自动重试中（保留上一批报价）";
   else if (s === "open") txt = "列表实时覆盖：腾讯行情直连" + (RQ.lastTs ? " · 报价 " + RQ.lastTs : "") + " · 约 1 秒轮询（源约3秒一跳）自动刷新（与详情/顶部/诊断卡同源同值，不重算评分，不用手动刷新）";
-  else if (s === "pre") txt = "待开盘 · 列表为最近收盘价（09:15 起直连覆盖）";
-  else if (s === "lunch") txt = "午间休市 · 列表报价定版于 11:30（13:00 恢复直连覆盖）";
-  else if (s === "weekend") txt = "休市（周末）· 列表为最近收盘价（定版于上一交易日 15:00）";
-  else txt = "已收盘 · 列表报价定版于 15:00 收盘（直连已停）";
+  else if (s === "pre") txt = "待开盘 · 直连报价" + (RQ.lastStamp ? " " + RQ.lastStamp : "加载中") + "（上一交易日收盘，不冒充实时；09:15 起约 1 秒轮询）";
+  else if (s === "lunch") txt = "午间休市 · 直连报价定版" + (RQ.lastStamp ? "于 " + RQ.lastStamp : "加载中") + "（13:00 恢复约 1 秒轮询，午间每 60 秒核对定版；与顶部/诊断卡同值）";
+  else if (s === "weekend") txt = "休市（周末）· 直连报价" + (RQ.lastStamp ? "定版于 " + RQ.lastStamp : "加载中") + "（每 60 秒核对）";
+  else txt = "已收盘 · 直连报价" + (RQ.lastStamp ? "定版于 " + RQ.lastStamp : "加载中") + "（每 60 秒核对定版）";
   if (el.textContent !== txt) el.textContent = txt;
 }
 function rqSetChg(el, chg){
@@ -4606,6 +4665,11 @@ function rqPaint(sym){
       if (el.textContent !== t) el.textContent = t;
     });
     root.querySelectorAll("[data-rq-c]").forEach(el => rqSetChg(el, q.chg));
+    if (q.stamp) root.querySelectorAll("[data-rq-date]").forEach(el => {
+      const sess = rqSession();
+      const t = "直连报价 " + q.stamp + (sess === "lunch" ? " · 午间定版" : sess === "closed" || sess === "weekend" ? " · 收盘定版" : sess === "pre" ? " · 盘前" : "");
+      if (el.textContent !== t) el.textContent = t;
+    });
   });
   document.querySelectorAll(`[data-rqc="${sym}"]`).forEach(el => rqSetChg(el, q.chg));
 }
@@ -4642,7 +4706,10 @@ function rqLoad(syms, cb){
       if (!(price > 0)) return;
       let pct = (parts[32] === "" || parts[32] == null) ? NaN : parseFloat(parts[32]);
       if (isNaN(pct)) pct = prev > 0 ? (price / prev - 1) * 100 : null;
-      RQ.map[sym] = {p: price, chg: pct};
+      const _t0 = String(parts[30] || "");
+      const _stamp = _t0.length >= 14 ? _t0.slice(0,4)+"-"+_t0.slice(4,6)+"-"+_t0.slice(6,8)+" "+_t0.slice(8,10)+":"+_t0.slice(10,12)+":"+_t0.slice(12,14) : "";
+      RQ.map[sym] = {p: price, chg: pct, stamp: _stamp};
+      if (_stamp > RQ.lastStamp) RQ.lastStamp = _stamp;
       document.querySelectorAll(`[data-lq="${sym}"]`).forEach(root => {
         root.querySelectorAll("[data-lq-p]").forEach(el => { el.textContent = price.toFixed(2); });
         root.querySelectorAll("[data-lq-c]").forEach(el => rqSetChg(el, pct));
@@ -4667,13 +4734,16 @@ function rqLoad(syms, cb){
 }
 function rqSchedule(){
   clearTimeout(RQ.timer);
-  /* 约 1 秒轮询（源约3秒一跳）一轮；连续失败退避 2→4→8→16→30 秒防限流，恢复自动回 1 秒。 */
-  RQ.timer = setTimeout(rqTick, Math.min(1000 * Math.pow(2, RQ.fails), 30000));
+  /* 交易时段约 1 秒轮询（源约3秒一跳）；午间/收盘/盘前每 60 秒直连核对
+     定版价——午间打开页面也拿到 11:30 定版并与顶部同值，绝不回落构建
+     快照旧价冒充当前。连续失败退避防限流。 */
+  const base = rqSession() === "open" ? 1000 : 60000;
+  RQ.timer = setTimeout(rqTick, Math.min(base * Math.pow(2, RQ.fails), 300000));
 }
 function rqTick(){
   rqStatus();
   if (RQ.busy) return;
-  if (document.hidden || rqSession() !== "open"){ rqSchedule(); return; }
+  if (document.hidden){ rqSchedule(); return; }
   const syms = rqCollect();
   if (!syms.length){ rqSchedule(); return; }
   RQ.busy = true;
@@ -4698,7 +4768,7 @@ setTimeout(rqTick, 1200);
    不会与观察器互相触发成环。 */
 let rqMoT = null;
 new MutationObserver(() => {
-  if (rqSession() !== "open" || !Object.keys(RQ.map).length) return;
+  if (!Object.keys(RQ.map).length) return;
   clearTimeout(rqMoT);
   rqMoT = setTimeout(() => { Object.keys(RQ.map).forEach(rqPaint); }, 400);
 }).observe(document.querySelector("main"), {childList: true, subtree: true});
