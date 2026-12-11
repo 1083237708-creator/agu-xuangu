@@ -9,8 +9,9 @@ computeEtfSignals 移植）：
   时按其余两项折算。位置 = 近 120 日收盘分位（<33 低位 / <67 中位 /
   其余高位）。形态标签只用 MACD/KD/BOLL/圆弧等主流指标事件。
   建议为规则模板，非买卖指令，不进选股评分。
-- A股 16 指数：15 个有真实日线（腾讯指数日K，北证50 新浪日K）+
-  「国证指数」口径未确认、无可验证代码，如实标缺失，不冒充。
+- A股 16 指数均有真实日线（腾讯指数日K，北证50 新浪日K）；群友截图
+  「国证指数」2026-12-11 核实为国证系列：新浪 hq 与腾讯 K 线双源确认
+  sz399303=国证2000，卡名按真实名称「国证2000」不冒充泛称。
 - 海外 15 指数：现价新浪全球行情（港股 rt_hk / 美股 gb_ / 欧亚
   znb_），纳指中国金龙走腾讯 qt；港美历史走腾讯日线，欧亚 7 个无
   免费历史源、靠构建时逐日积累（上一版 indices.json 的
@@ -268,7 +269,7 @@ INDEX_DEFS = [
     ("sh000906", "中证800"), ("sz399005", "中小100"),
     ("sz399006", "创业板指"), ("sz399673", "创业板50"),
     ("sh000688", "科创50"), ("sh000698", "科创100"),
-    ("bj899050", "北证50"),
+    ("bj899050", "北证50"), ("sz399303", "国证2000"),
 ]
 MAJOR_CODES = {"sh000001", "sz399001", "sh000300", "sz399006", "sh000688"}
 
@@ -301,7 +302,7 @@ def _sina_kline(symbol, datalen=400):
 
 
 def index_diag_cards() -> dict:
-    """16 张诊断卡（15 真数据 + 国证指数缺失卡），口径同工作台。"""
+    """16 张诊断卡（16 个真实指数，末位国证2000 sz399303），口径同工作台。"""
     from .index_diag import _fetch
 
     rows = []
@@ -317,19 +318,19 @@ def index_diag_cards() -> dict:
         if len(bars) < 20:
             rows.append(diag_from_bars(
                 symbol, name, [],
-                missing="K线源暂时取不到，稍后刷新再试"))
+                missing="K线源暂时取不到，下一轮构建/页面轮询自动重试"))
         else:
             rows.append(diag_from_bars(symbol, name, bars))
-    rows.append(diag_from_bars(
-        "", "国证指数", [],
-        missing="口径未确认、无可验证代码，暂缺失（不以其他国证指数冒充）"))
     return {
         "rows": rows,
-        "note": ("评分 0–100 = 均线排列 40 + 动量（20/60日）40 + 量价 20"
+        "note": ("现价/涨跌幅与顶部指数条、大盘区同源实时覆盖（同一报价"
+                 "层约 4 秒轮询），评分等日线指标按卡片标注日期；评分 "
+                 "0–100 = 均线排列 40 + 动量（20/60日）40 + 量价 20"
                  "（量比=当日量/前5日均量）；位置为近120日收盘分位；形态"
                  "只用 MACD/KD/BOLL/圆弧等主流指标事件；建议为规则模板，"
                  "非买卖指令，不进选股评分。北证50 历史走新浪日线，其余"
-                 "走腾讯日线。"),
+                 "走腾讯日线；国证2000（sz399303）为国证系列宽基，名称"
+                 "与代码经新浪/腾讯双源核实。"),
     }
 
 
@@ -380,6 +381,14 @@ def _num(x):
 def _overseas_quotes() -> dict:
     out = {}
     codes = [d[2] for d in OVERSEAS_DEFS if d[2]]
+    for _attempt in range(2):
+        if out:
+            break
+        _overseas_quotes_once(codes, out)
+    return out
+
+
+def _overseas_quotes_once(codes, out) -> None:
     try:
         r = requests.get(f"https://hq.sinajs.cn/list={','.join(codes)}",
                          headers=_H, timeout=15)
@@ -423,7 +432,6 @@ def _overseas_quotes() -> dict:
                           "date": None}
     except Exception:  # noqa: BLE001
         pass
-    return out
 
 
 def _tencent_bars(symbol, count=320):
@@ -461,12 +469,18 @@ def overseas_diag(prev_series: dict | None = None) -> dict:
         if kline:
             bars = _tencent_bars(kline)
             if bars:
-                rows.append(diag_from_bars(key, name, bars, price=price,
-                                           change_percent=chg, tz=tz))
+                row = diag_from_bars(key, name, bars, price=price,
+                                     change_percent=chg, tz=tz)
+                if q is None:
+                    row["missing"] = ("现价暂时取不到（新浪全球行情未返回），"
+                                      "下一轮自动重试")
+                rows.append(row)
             else:
                 rows.append(diag_from_bars(
                     key, name, [], price=price, change_percent=chg, tz=tz,
-                    missing="历史K线暂时取不到"))
+                    missing=("现价暂时取不到（新浪全球行情未返回），"
+                             "下一轮自动重试" if q is None
+                             else "历史K线暂时取不到")))
             continue
         # 欧亚：现价逐日积累成序列再算 5/20/60 日与位置/评分。
         acc = {s["date"]: s["value"] for s in series.get(key, [])
@@ -478,14 +492,17 @@ def overseas_diag(prev_series: dict | None = None) -> dict:
         bars = [{"date": p["date"], "open": p["value"], "close": p["value"],
                  "high": p["value"], "low": p["value"], "volume": 0}
                 for p in pts]
-        missing = (f"历史逐日积累中（已 {len(pts)} 天，满 60 天出评分；"
-                   "5/20/60日与位置随样本补齐）") if len(pts) < 60 else None
+        missing = ("现价暂时取不到（新浪全球行情未返回），下一轮自动重试"
+                   if q is None else
+                   (f"历史逐日积累中（已 {len(pts)} 天，满 60 天出评分；"
+                    "5/20/60日与位置随样本补齐）") if len(pts) < 60 else None)
         rows.append(diag_from_bars(key, name, bars, price=price,
                                    change_percent=chg, tz=tz,
                                    missing=missing))
     return {
         "rows": rows, "series": series,
-        "note": ("现价：新浪全球行情（hq.sinajs.cn，港股 rt_hk / 美股 gb_ / "
+        "note": ("部分源失败时显示已取到的、缺失逐卡标注，不整块报错；"
+                 "现价：新浪全球行情（hq.sinajs.cn，港股 rt_hk / 美股 gb_ / "
                  "欧亚 znb_），纳指中国金龙走腾讯 qt；港美历史走腾讯日线，"
                  "欧亚无免费历史源、靠每日收盘逐日积累（样本不足字段标"
                  "缺失）。评分/位置/建议口径与 A股指数诊断卡一致，规则模板"

@@ -1098,7 +1098,7 @@ def main() -> None:
                 "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
             }
             print(f"[info] 指数诊断完成：{len(cards['rows'])} 张卡"
-                  f"（含国证缺失卡），海外 {len(ov['rows'])} 个，"
+                  f"（含国证2000 sz399303），海外 {len(ov['rows'])} 个，"
                   f"方向 {(v2_market['index_diag']['direction'] or {}).get('label')}",
                   flush=True)
         except Exception as e:  # noqa: BLE001
