@@ -1,9 +1,12 @@
 name: lhb-evening
 
-# Daily 龙虎榜 (Dragon-Tiger list) evening refresh.
+# Daily 龙虎榜 (Dragon-Tiger list) + 论坛栏 evening refresh.
 # The official list is only published in the evening, after the 15:35
-# daily-site build, so this workflow runs at 18:00 CST with an 18:45 CST
-# fallback run. tools/build_lhb.py is idempotent: it fetches the newest
+# daily-site build, so this workflow runs at 18:30 CST (same time as the
+# 血洗上证 workbench forum refresh) with a 19:00 CST fallback run, and
+# rebuilds forum.json alongside lhb.json so the public site and the
+# workbench forum both land on the same evening data. tools/build_lhb.py
+# is idempotent: it fetches the newest
 # AVAILABLE board and only overwrites lhb.json when the fetched board is
 # newer, or same-date with more stocks (fuller); the page always labels
 # the board's actual date — an empty/stale fetch never poses as today's.
@@ -14,9 +17,9 @@ name: lhb-evening
 on:
   workflow_dispatch:
   schedule:
-    # CST 18:00 = UTC 10:00, fallback CST 18:45 = UTC 10:45
-    - cron: "0 10 * * 1-5"
-    - cron: "45 10 * * 1-5"
+    # CST 18:30 = UTC 10:30, fallback CST 19:00 = UTC 11:00
+    - cron: "30 10 * * 1-5"
+    - cron: "0 11 * * 1-5"
 
 permissions:
   contents: read
@@ -105,6 +108,12 @@ jobs:
         if: steps.base.outputs.run_id != ''
         run: python tools/build_lhb.py --out site
 
+      # 论坛栏 forum.json 晚间同刷（18:30 与工作台同点）：席位近5日 +
+      # 复利杯持仓三源，抓取失败自带线上上一期回退，不拖垮发布
+      - name: Refresh forum.json (论坛栏)
+        if: steps.base.outputs.run_id != ''
+        run: python tools/build_forum.py --site site
+
       - name: Guard - refuse to deploy if data is incomplete
         if: steps.base.outputs.run_id != ''
         run: |
@@ -115,6 +124,7 @@ jobs:
             exit 1
           fi
           test -s site/lhb.json
+          test -s site/forum.json
           test -s site/index.html
           test -s site/index.json
 
