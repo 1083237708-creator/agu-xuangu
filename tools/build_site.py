@@ -1823,6 +1823,21 @@ def main() -> None:
             for k, v in refdata_doc["meta"].items()}
     with open(os.path.join(args.out, "index.json"), "w", encoding="utf-8") as f:
         json.dump(index, f, ensure_ascii=False, separators=(",", ":"))
+    # 防错检查（2026-12-11）：构建时校验搜索索引重复代码，写 guardrails.json
+    try:
+        from app.guardrails import PREREG as _PREREG, multiple_testing as _mt
+        _codes = [e.get("s") or e.get("c") for e in search_idx]
+        _dup = len(_codes) - len(set(_codes))
+        with open(os.path.join(args.out, "guardrails.json"), "w", encoding="utf-8") as _f:
+            json.dump({"generated_at": index.get("generated_at"), "trade_date": index.get("trade_date"),
+                       "checks": [{"name": "搜索索引重复代码", "status": "fail" if _dup else "pass",
+                                   "detail": f"{len(_codes)} 只，重复 {_dup}"},
+                                  {"name": "多重检验提醒", "status": "warn", "detail": _mt(39)}],
+                       "prereg": _PREREG}, _f, ensure_ascii=False)
+        print(f"[info] guardrails.json 已生成（重复代码 {_dup}）", flush=True)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] guardrails.json 失败（不中断）：{str(e)[:100]}", flush=True)
+
 
     # —— ROUND7 市场级参考数据文件 refdata.json：两融趋势/调研热度榜/
     #    解禁日历/高质押榜/概念板块榜/金十宏观历史/连板梯队 + 每类来源

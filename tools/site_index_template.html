@@ -322,6 +322,13 @@
 </head>
 <body>
 <header><button id="refreshBtn" onclick="refreshAll()" title="重新拉取最新已发布数据（平时自动刷新，不用手动点）">刷新</button><button id="hdrSearch" onclick="switchView('search')">搜索个股</button><div class="idxrow" id="idxrow"></div><div class="muted" id="lqStat" style="font-size:11px;padding:0 2px"></div><div class="muted" id="rqStat" style="font-size:11px;padding:0 2px"></div></header>
+<details style="margin:6px 2px;font-size:12px"><summary style="cursor:pointer;font-weight:600">防错检查 · 数据校验 / 证据标签 / 防自欺 / 判死标准</summary>
+<div class="muted" style="line-height:1.7;padding:6px 2px">
+【证据标签】收盘快照=延迟（带数据日期，非实时）；盘中快照=延迟；龙虎榜/论坛持仓=盘后披露；筹码峰/主力阶段=模型估算；主力资金流取不到=缺失，成交额不冒充净流入。主源挂了标降级，旧数据不冒充实时。<br>
+【回测防自欺】指标截断重算查前视/重绘（MA20/神奇九转/MACD）；战法逐根截断判定；样本外=后30%时段未调参，触发&lt;5次标缺失；多重检验：同批试多条规则必有运气显著，只看最好看的必自欺。<br>
+【预注册判死】命中以发出时点名单、次日收盘判，事后不换票不改判据；滚动20日命中率&lt;45%且样本≥60只判死停用；权重只许样本外验证后调整。
+</div></details>
+
 <main>
   <section class="view" id="v-home"></section>
   <div id="homeIntraWrap" style="display:none"><h2 class="sec" style="margin-top:20px">盘中 · 资金与情绪 <button type="button" class="morebtn" style="display:inline-block;width:auto;padding:2px 12px;margin:0 0 0 8px" aria-expanded="false" onclick="toggleHomeIntra(this)">展开</button></h2><section class="view" id="v-intra" style="display:none"><p class="muted" style="padding:16px 2px">加载盘中快照…</p></section></div>
