@@ -128,23 +128,14 @@ def _record_seats(buy_rows: list, sell_rows: list, trade_id) -> tuple[dict, dict
     return {"buy": buy, "sell": sell}, institution
 
 
-def _window_rows() -> list[dict]:
-    """近 14 个自然日全市场龙虎榜记录原始行（分页拉全）。"""
+def _window_rows(days: int = 14) -> list[dict]:
+    """近 days 个自然日全市场龙虎榜记录原始行（分页拉全）。"""
     today = date.today()
-    start = today - timedelta(days=14)  # 14 自然日必含 ≥5 个交易日（长假除外）
-    rows: list[dict] = []
-    page = 1
-    while True:
-        res = _dc("RPT_DAILYBILLBOARD_DETAILSNEW",
-                  f"(TRADE_DATE>='{start.isoformat()}')"
-                  f"(TRADE_DATE<='{today.isoformat()}')",
-                  page_size=500, sort_columns="TRADE_DATE", page=page)
-        data = res.get("data") or []
-        rows.extend(data)
-        if page >= int(res.get("pages") or 1) or not data:
-            break
-        page += 1
-    return rows
+    start = today - timedelta(days=days)  # 14 自然日必含 ≥5 个交易日（长假除外）
+    return _dc_all("RPT_DAILYBILLBOARD_DETAILSNEW",
+                   f"(TRADE_DATE>='{start.isoformat()}')"
+                   f"(TRADE_DATE<='{today.isoformat()}')",
+                   sort_columns="TRADE_DATE")
 
 
 def _rec_from_row(r: dict) -> dict:
@@ -283,6 +274,357 @@ def fetch_market_board(mainboard: set[str] | None = None,
         board["note"] = f"席位明细超上限跳过 {skipped} 只（记录仍保留）"
     return board
 
+
+# ================= 龙虎榜三件套（2026-12-11 同步轮） =================
+# ① 每日榜单/资金异动：近 10 个交易日每日汇总（上榜只数/净买额/买入/
+#    卖出/机构净额）+ 最新日异动榜（净买/净卖/成交额/换手 Top10 +
+#    近 5 日连续上榜）。同股同日多条上榜记录（多原因）按 |净额| 最大
+#    一条计，避免重复计数（与整版榜单逐条展示并存，口径在 note 明示）。
+# ② 席位统计：近 5/10/20 个交易日每席位净额/买入/卖出/活跃次数/涉及
+#    股票数 + 胜率。胜率口径：席位净买入事件（净额>0）在上榜后
+#    5/10/20 日涨幅（东财 D5/D10/D20_CLOSE_ADJCHRATE 官方字段）>0 的
+#    占比，样本为窗口内全部可得事件（近 ~50 个交易日，未来涨幅未出
+#    的事件不计样本）；样本 <3 不给胜率（标缺失）。席位事件按
+#    (日期,股票,席位) 去重（同股同日多记录/买卖双榜镜像只计一次，
+#    取买卖额较大一行）；自然人/中小投资者/机构投资者等汇总伪席位
+#    与可转债/基金代码不进席位统计。
+# ③ 个股席位累计：最新榜单每只股近 5/10/20 日席位累计净额买卖各
+#    Top3 + 近 20 日上榜天数，挂在 board stocks[].cum。
+_PSEUDO_SEATS = {"自然人", "中小投资者", "机构投资者", "法人", "其他投资者"}
+_STOCK_PREFIX = ("60", "68", "00", "30", "43", "83", "87", "88", "92")
+
+
+def _dc_all(report: str, filter_str: str, sort_columns: str = "") -> list[dict]:
+    """分页拉全（pageSize 上限 500，实测更大值被截断）。先取第 1 页得
+    总页数，其余页 6 线程并行（串行每页约 4s、席位双榜近 80 页太慢；
+    并行度克制避免触发东财风控），结果按页序拼接。"""
+    first = _dc(report, filter_str, page_size=500,
+                sort_columns=sort_columns, page=1)
+    rows = list(first.get("data") or [])
+    pages = int(first.get("pages") or 1)
+    if pages <= 1 or not rows:
+        return rows
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _page(pg):
+        time.sleep(0.05 * (pg % 6))
+        res = _dc(report, filter_str, page_size=500,
+                  sort_columns=sort_columns, page=pg)
+        return res.get("data") or []
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for data in ex.map(_page, range(2, pages + 1)):
+            rows.extend(data)
+    return rows
+
+
+def _fnum(x) -> float | None:
+    try:
+        return float(x) if x is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def fetch_lhb_suite(mainboard: set[str] | None = None,
+                    seat_cache: dict | None = None) -> dict:
+    """整版榜单（同 fetch_market_board 结构）+ suite 三件套。
+
+    席位明细改按日期区间分页拉全（买卖双榜各约数十页），替代逐股
+    请求；最新日席位同时填 seat_cache 供 fetch_lhb 复用。任一部分
+    失败只缺该部分并在 note 标注，不编造、不拿旧数据冒充。
+    """
+    board = {"date": "", "source_ok": False, "stocks": [], "count": 0,
+             "note": "", "suite": None,
+             "source": "东方财富数据中心 datacenter-web"
+                       "（RPT_DAILYBILLBOARD_DETAILSNEW + 买卖席位明细）"}
+    try:
+        rows = _window_rows(days=65)
+    except Exception as e:  # noqa: BLE001
+        board["note"] = f"龙虎榜拉取失败：{str(e)[:100]}"
+        return board
+    if not rows:
+        board["note"] = "窗口内无任何龙虎榜记录（数据源异常或长假）"
+        return board
+    dates = sorted({str(r.get("TRADE_DATE", ""))[:10] for r in rows},
+                   reverse=True)
+    latest = dates[0]
+    board["date"] = latest
+    win = {w: set(dates[:w]) for w in (5, 10, 20)}
+
+    # —— 最新日整版（与 fetch_market_board 同结构） ——
+    grouped: dict[str, dict] = {}
+    for r in rows:
+        if str(r.get("TRADE_DATE", ""))[:10] != latest:
+            continue
+        code = str(r.get("SECURITY_CODE", "")).zfill(6)
+        e = grouped.setdefault(code, {
+            "c": code, "n": str(r.get("SECURITY_NAME_ABBR", "")),
+            "chg": (round(float(r["CHANGE_RATE"]), 2)
+                    if r.get("CHANGE_RATE") is not None else None),
+            "mb": (code in mainboard) if mainboard is not None else None,
+            "records": []})
+        e["records"].append(_rec_from_row(r))
+    codes = sorted(grouped.keys(),
+                   key=lambda cd: -sum(abs(r["net_wan"] or 0)
+                                       for r in grouped[cd]["records"]))
+
+    # —— 席位原始行（区间分页） ——
+    seat_err = ""
+    buy_rows: list[dict] = []
+    sell_rows: list[dict] = []
+    try:
+        flt = f"(TRADE_DATE>='{dates[-1]}')(TRADE_DATE<='{latest}')"
+        buy_rows = _dc_all("RPT_BILLBOARD_DAILYDETAILSBUY", flt, "TRADE_DATE")
+        sell_rows = _dc_all("RPT_BILLBOARD_DAILYDETAILSSELL", flt, "TRADE_DATE")
+    except Exception as e:  # noqa: BLE001
+        seat_err = f"席位明细拉取失败：{str(e)[:100]}"
+    if buy_rows or sell_rows:
+        by_code_day: dict[tuple, tuple[list, list]] = {}
+        for rows_, idx in ((buy_rows, 0), (sell_rows, 1)):
+            for r in rows_:
+                if str(r.get("TRADE_DATE", ""))[:10] != latest:
+                    continue
+                key = (str(r.get("SECURITY_CODE", "")).zfill(6), latest)
+                pair = by_code_day.setdefault(key, ([], []))
+                pair[idx].append(r)
+        for code in codes:
+            pair = by_code_day.get((code, latest))
+            if not pair:
+                continue
+            if seat_cache is not None:
+                seat_cache[(code, latest)] = pair
+            for rec in grouped[code]["records"]:
+                rec["seats"], rec["institution"] = _record_seats(
+                    pair[0], pair[1], rec["tid"])
+    board["stocks"] = [grouped[cd] for cd in codes]
+    board["count"] = len(codes)
+    board["source_ok"] = True
+    if seat_err:
+        board["note"] = seat_err + "（榜单记录仍保留，席位标缺失）"
+
+    # —— 记录去重（同股同日取 |净额| 最大一条）+ 前向涨幅映射 ——
+    dedup: dict[tuple, dict] = {}
+    for r in rows:
+        d = str(r.get("TRADE_DATE", ""))[:10]
+        code = str(r.get("SECURITY_CODE", "")).zfill(6)
+        key = (d, code)
+        cur = dedup.get(key)
+        if cur is None or abs(_fnum(r.get("BILLBOARD_NET_AMT")) or 0) > \
+                abs(_fnum(cur.get("BILLBOARD_NET_AMT")) or 0):
+            dedup[key] = r
+    fwd = {}
+    for (d, code), r in dedup.items():
+        fwd[(d, code)] = {h: _fnum(r.get(f"D{h}_CLOSE_ADJCHRATE"))
+                          for h in (5, 10, 20)}
+
+    # —— 席位事件去重 ——
+    events: dict[tuple, dict] = {}
+    for r in buy_rows + sell_rows:
+        name = str(r.get("OPERATEDEPT_NAME", "")).strip()
+        code = str(r.get("SECURITY_CODE", "")).zfill(6)
+        if name in _PSEUDO_SEATS or not code.startswith(_STOCK_PREFIX):
+            continue
+        d = str(r.get("TRADE_DATE", ""))[:10]
+        dept = str(r.get("OPERATEDEPT_CODE", "") or name)
+        ev = {"d": d, "c": code, "dept": dept, "name": name,
+              "buy_wan": _wan(r.get("BUY")) or 0.0,
+              "sell_wan": _wan(r.get("SELL")) or 0.0,
+              "net_wan": _wan(r.get("NET")) or 0.0}
+        key = (d, code, dept)
+        cur = events.get(key)
+        if cur is None or (ev["buy_wan"] + ev["sell_wan"]) > \
+                (cur["buy_wan"] + cur["sell_wan"]):
+            events[key] = ev
+    ev_list = list(events.values())
+
+    # —— ① 每日汇总 + 最新日异动 ——
+    inst_by_date: dict[str, float] = {}
+    for ev in ev_list:
+        tg = seat_tag(ev["name"], ev["dept"])
+        if tg and tg["tag"] == "机构专用":
+            inst_by_date[ev["d"]] = inst_by_date.get(ev["d"], 0) + ev["net_wan"]
+    daily = []
+    for d in dates[:10]:
+        recs = [r for (dd, _c), r in dedup.items() if dd == d]
+        if not recs:
+            continue
+        daily.append({
+            "d": d, "count": len(recs),
+            "net_yi": round(sum(_fnum(r.get("BILLBOARD_NET_AMT")) or 0
+                                for r in recs) / 1e8, 2),
+            "buy_yi": round(sum(_fnum(r.get("BILLBOARD_BUY_AMT")) or 0
+                                for r in recs) / 1e8, 2),
+            "sell_yi": round(sum(_fnum(r.get("BILLBOARD_SELL_AMT")) or 0
+                                 for r in recs) / 1e8, 2),
+            "inst_net_yi": (round(inst_by_date[d] / 10000, 2)
+                            if d in inst_by_date else None),
+        })
+
+    def _anom(recs, key_fn, n=10, reverse=True):
+        out = []
+        for r in sorted(recs, key=key_fn, reverse=reverse)[:n]:
+            code = str(r.get("SECURITY_CODE", "")).zfill(6)
+            out.append({"c": code,
+                        "n": str(r.get("SECURITY_NAME_ABBR", "")),
+                        "chg": _fnum(r.get("CHANGE_RATE")),
+                        "mb": (code in mainboard)
+                              if mainboard is not None else None,
+                        "net_wan": _wan(r.get("BILLBOARD_NET_AMT")),
+                        "deal_wan": _wan(r.get("BILLBOARD_DEAL_AMT")),
+                        "turnover": _fnum(r.get("TURNOVERRATE")),
+                        "reason": str(r.get("EXPLANATION", ""))})
+            if out[-1]["chg"] is not None:
+                out[-1]["chg"] = round(out[-1]["chg"], 2)
+            if out[-1]["turnover"] is not None:
+                out[-1]["turnover"] = round(out[-1]["turnover"], 2)
+        return out
+
+    latest_recs = [r for (dd, _c), r in dedup.items() if dd == latest]
+    appear5: dict[str, dict] = {}
+    for (d, code), r in dedup.items():
+        if d not in win[5]:
+            continue
+        a = appear5.setdefault(code, {"c": code,
+                                      "n": str(r.get("SECURITY_NAME_ABBR", "")),
+                                      "days": set(), "net_wan": 0.0,
+                                      "mb": (code in mainboard)
+                                            if mainboard is not None else None})
+        a["days"].add(d)
+        a["net_wan"] += _wan(r.get("BILLBOARD_NET_AMT")) or 0
+    repeat = sorted(({"c": a["c"], "n": a["n"], "mb": a["mb"],
+                      "days": len(a["days"]),
+                      "net_wan": round(a["net_wan"], 1)}
+                     for a in appear5.values() if len(a["days"]) >= 3),
+                    key=lambda x: (-x["days"], -abs(x["net_wan"])))[:10]
+    anomalies = {
+        "date": latest,
+        "net_buy": _anom(latest_recs,
+                         lambda r: _fnum(r.get("BILLBOARD_NET_AMT")) or 0),
+        "net_sell": _anom(latest_recs,
+                          lambda r: _fnum(r.get("BILLBOARD_NET_AMT")) or 0,
+                          reverse=False),
+        "deal": _anom(latest_recs,
+                      lambda r: _fnum(r.get("BILLBOARD_DEAL_AMT")) or 0),
+        "turnover": _anom(latest_recs,
+                          lambda r: _fnum(r.get("TURNOVERRATE")) or 0),
+        "repeat5": repeat,
+    }
+
+    # —— ② 席位统计 ——
+    seats_map: dict[str, dict] = {}
+    for ev in ev_list:
+        s = seats_map.setdefault(ev["dept"], {
+            "name": ev["name"], "dept": ev["dept"],
+            "w": {w: {"net_wan": 0.0, "buy_wan": 0.0, "sell_wan": 0.0,
+                      "events": 0, "stocks": set()} for w in (5, 10, 20)},
+            "win": {h: [] for h in (5, 10, 20)}, "last": ""})
+        if ev["d"] > s["last"]:
+            s["last"] = ev["d"]
+            s["name"] = ev["name"]
+        for w in (5, 10, 20):
+            if ev["d"] in win[w]:
+                a = s["w"][w]
+                a["net_wan"] += ev["net_wan"]
+                a["buy_wan"] += ev["buy_wan"]
+                a["sell_wan"] += ev["sell_wan"]
+                a["events"] += 1
+                a["stocks"].add(ev["c"])
+        if ev["net_wan"] > 0:
+            fr = fwd.get((ev["d"], ev["c"])) or {}
+            for h in (5, 10, 20):
+                if fr.get(h) is not None:
+                    s["win"][h].append(fr[h])
+    seat_rows_out = []
+    for s in seats_map.values():
+        if s["w"][20]["events"] == 0:
+            continue
+        tg = seat_tag(s["name"], s["dept"])
+        row = {"name": s["name"],
+               "tag": tg["tag"] if tg else None,
+               "style": tg["style"] if tg else None,
+               "last": s["last"]}
+        for w in (5, 10, 20):
+            a = s["w"][w]
+            row[f"w{w}"] = {"net_wan": round(a["net_wan"], 1),
+                            "buy_wan": round(a["buy_wan"], 1),
+                            "sell_wan": round(a["sell_wan"], 1),
+                            "events": a["events"],
+                            "stocks": len(a["stocks"])}
+        for h in (5, 10, 20):
+            vals = s["win"][h]
+            row[f"win{h}"] = {
+                "n": len(vals),
+                "win": (round(100 * sum(1 for v in vals if v > 0) / len(vals), 1)
+                        if len(vals) >= 3 else None),
+                "avg": (round(sum(vals) / len(vals), 2)
+                        if len(vals) >= 3 else None)}
+        seat_rows_out.append(row)
+    seat_rows_out.sort(key=lambda x: -abs(x["w20"]["net_wan"]))
+    top = seat_rows_out[:40]
+    seen_names = {r["name"] for r in top}
+    for r in seat_rows_out[40:]:
+        if r["tag"] and r["name"] not in seen_names and len(top) < 70:
+            top.append(r)
+            seen_names.add(r["name"])
+
+    # —— ③ 个股席位累计（最新榜单股票） ——
+    cum_map: dict[str, dict] = {}
+    for ev in ev_list:
+        if ev["c"] not in grouped:
+            continue
+        cm = cum_map.setdefault(ev["c"], {
+            "days20": set(),
+            "w": {w: {} for w in (5, 10, 20)}})
+        if ev["d"] in win[20]:
+            cm["days20"].add(ev["d"])
+        for w in (5, 10, 20):
+            if ev["d"] in win[w]:
+                a = cm["w"][w].setdefault(
+                    ev["dept"], {"name": ev["name"], "net_wan": 0.0,
+                                 "buy_wan": 0.0, "sell_wan": 0.0})
+                a["net_wan"] += ev["net_wan"]
+                a["buy_wan"] += ev["buy_wan"]
+                a["sell_wan"] += ev["sell_wan"]
+    for code, e in grouped.items():
+        cm = cum_map.get(code)
+        if not cm:
+            e["cum"] = None
+            continue
+        cum = {"days20": len(cm["days20"])}
+        for w in (5, 10, 20):
+            agg = []
+            for a in cm["w"][w].values():
+                tg = seat_tag(a["name"])
+                agg.append({"name": a["name"],
+                            "tag": tg["tag"] if tg else None,
+                            "net_wan": round(a["net_wan"], 1),
+                            "buy_wan": round(a["buy_wan"], 1),
+                            "sell_wan": round(a["sell_wan"], 1)})
+            cum[f"w{w}"] = {
+                "buy": sorted((a for a in agg if a["net_wan"] > 0),
+                              key=lambda x: -x["net_wan"])[:3],
+                "sell": sorted((a for a in agg if a["net_wan"] < 0),
+                               key=lambda x: x["net_wan"])[:3],
+                "net_wan": round(sum(a["net_wan"] for a in agg), 1)}
+        e["cum"] = cum
+
+    board["suite"] = {
+        "daily": daily, "anomalies": anomalies, "seats": top,
+        "seat_total": len(seat_rows_out),
+        "dates": {"latest": latest,
+                  "w5": sorted(win[5]), "w10": sorted(win[10]),
+                  "w20": sorted(win[20]),
+                  "win_sample_from": dates[-1]},
+        "note": ("每日汇总/异动按同股同日 |净额| 最大一条记录计；"
+                 "席位净额/活跃为近 5/10/20 个交易日累计，事件按"
+                 "（日期,股票,席位）去重，自然人等汇总伪席位与可转债/"
+                 "基金不计；胜率 = 席位净买入后 5/10/20 日涨幅"
+                 "（东财官方 D5/D10/D20 字段）>0 占比，样本为近约 45 个"
+                 "交易日已出结果的事件，样本 <3 标缺失；个股累计为"
+                 "最新榜单股票近 5/10/20 日席位累计净额买卖各 Top3。"
+                 + (seat_err or "")),
+    }
+    return board
 
 if __name__ == "__main__":
     import json

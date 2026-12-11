@@ -330,12 +330,17 @@ def _build_struct(r: dict, df) -> dict:
             "dow_rev": dow.get("reversal_price"), "swings": swings}
 
 
-def _signal_flags(r: dict, df) -> tuple[list[str], list[str]]:
+def _signal_flags(r: dict, df) -> tuple[list[str], list[str], list[str]]:
     """指标信号与公式选股标记（全部日线自算，定义与 categories.json 注脚一致）。
 
-    信号：td_buy 神奇九转买入（指标表 td9 dir>0）/ macd_cross DIF 今日上穿
-    DEA / boll_break 收盘上穿布林上轨(20,2) / rsi_rebound RSI(14) 昨<30 今
-    拐头 / kdj_cross K 上穿 D 且 K<50 / vol_break60 上穿 MA60 且量比≥1.5。
+    买入信号：td_buy 神奇九转买入（指标表 td9 dir>0）/ macd_cross DIF 今日
+    上穿 DEA / boll_break 收盘上穿布林上轨(20,2) / rsi_rebound RSI(14)
+    昨<30 今拐头 / kdj_cross K 上穿 D 且 K<50 / vol_break60 上穿 MA60
+    且量比≥1.5。卖出信号（2026-12-11 双榜补齐，同口径镜像）：td_sell
+    神奇九转卖出（td9 dir<0）/ macd_dead_cross DIF 下穿 DEA /
+    boll_break_down 收盘下穿布林下轨(20,2) / rsi_overbought_fall
+    RSI(14) 昨>70 今拐头向下 / kdj_dead_cross K 下穿 D 且 K>50 /
+    vol_break60_down 下穿 MA60 且量比≥1.5。返回 (买入, 卖出, 公式)。
     公式：break60 上穿 MA60 且量比≥1.8 / pullback20 缩量回踩 MA20 不破 /
     macd_zero_cross 零轴上金叉 / sanxian 三线开花(20/120/250) /
     nianhe 均线粘合放量突破。
@@ -343,13 +348,17 @@ def _signal_flags(r: dict, df) -> tuple[list[str], list[str]]:
     import numpy as np
 
     sigs: list[str] = []
+    sell_sigs: list[str] = []
     formulas: list[str] = []
     if len(df) < 65:
-        return sigs, formulas
+        return sigs, sell_sigs, formulas
     c, v = df["close"], df["volume"]
     for it in r["indicators"]["list"]:
-        if it.get("key") == "td9" and (it.get("dir") or 0) > 0:
-            sigs.append("td_buy")
+        if it.get("key") == "td9":
+            if (it.get("dir") or 0) > 0:
+                sigs.append("td_buy")
+            elif (it.get("dir") or 0) < 0:
+                sell_sigs.append("td_sell")
             break
     dif = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
     dea = dif.ewm(span=9, adjust=False).mean()
@@ -358,16 +367,23 @@ def _signal_flags(r: dict, df) -> tuple[list[str], list[str]]:
         sigs.append("macd_cross")
         if dif.iloc[-1] > 0 and dea.iloc[-1] > 0:
             formulas.append("macd_zero_cross")
+    if bool(dif.iloc[-2] >= dea.iloc[-2] and dif.iloc[-1] < dea.iloc[-1]):
+        sell_sigs.append("macd_dead_cross")
     mid = c.rolling(20).mean()
     upper = mid + 2 * c.rolling(20).std()
+    lower = mid - 2 * c.rolling(20).std()
     if bool(c.iloc[-2] <= upper.iloc[-2] and c.iloc[-1] > upper.iloc[-1]):
         sigs.append("boll_break")
+    if bool(c.iloc[-2] >= lower.iloc[-2] and c.iloc[-1] < lower.iloc[-1]):
+        sell_sigs.append("boll_break_down")
     delta = c.diff()
     gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
     rsi = 100 - 100 / (1 + gain / loss.replace(0, np.nan))
     if len(rsi.dropna()) > 2 and rsi.iloc[-2] < 30 and rsi.iloc[-1] > rsi.iloc[-2]:
         sigs.append("rsi_rebound")
+    if len(rsi.dropna()) > 2 and rsi.iloc[-2] > 70 and rsi.iloc[-1] < rsi.iloc[-2]:
+        sell_sigs.append("rsi_overbought_fall")
     low9 = df["low"].rolling(9).min()
     high9 = df["high"].rolling(9).max()
     rsv = (c - low9) / (high9 - low9).replace(0, np.nan) * 100
@@ -376,6 +392,9 @@ def _signal_flags(r: dict, df) -> tuple[list[str], list[str]]:
     if bool(kk.iloc[-2] <= dd.iloc[-2] and kk.iloc[-1] > dd.iloc[-1]
             and kk.iloc[-1] < 50):
         sigs.append("kdj_cross")
+    if bool(kk.iloc[-2] >= dd.iloc[-2] and kk.iloc[-1] < dd.iloc[-1]
+            and kk.iloc[-1] > 50):
+        sell_sigs.append("kdj_dead_cross")
     ma20 = c.rolling(20).mean()
     ma60 = c.rolling(60).mean()
     vol5 = float(v.iloc[-6:-1].mean()) if len(v) >= 6 else 0.0
@@ -383,6 +402,9 @@ def _signal_flags(r: dict, df) -> tuple[list[str], list[str]]:
     cross60 = bool(c.iloc[-2] <= ma60.iloc[-2] and c.iloc[-1] > ma60.iloc[-1])
     if cross60 and vr >= 1.5:
         sigs.append("vol_break60")
+    if bool(c.iloc[-2] >= ma60.iloc[-2] and c.iloc[-1] < ma60.iloc[-1]) \
+            and vr >= 1.5:
+        sell_sigs.append("vol_break60_down")
     if cross60 and vr >= 1.8:
         formulas.append("break60")
     if ma20.iloc[-1] > ma20.iloc[-6] and c.iloc[-1] > ma60.iloc[-1]:
@@ -408,7 +430,7 @@ def _signal_flags(r: dict, df) -> tuple[list[str], list[str]]:
             and c.iloc[-1] > max(ma5.iloc[-1], ma10.iloc[-1],
                                  ma20.iloc[-1], ma60.iloc[-1]) and vr >= 1.5:
         formulas.append("nianhe")
-    return sigs, formulas
+    return sigs, sell_sigs, formulas
 
 
 def _build_chart(data_mod, symbol: str) -> dict | None:
@@ -630,7 +652,7 @@ def _process_one(symbol: str):
             tac_names.append("断头铡刀")
         if any(nm.upper().startswith("3WHITESOLDIERS") for nm in hit_names):
             tac_names.append("红三兵")
-        sigs, formulas = _signal_flags(r, df)
+        sigs, sell_sigs, formulas = _signal_flags(r, df)
         # 收盘换手：优先资金证据里的腾讯快照换手；取不到时用筹码模块的
         # 换手序列末值兜底（成交量/流通股本，单位自动判定，缓存已热）
         turn = ((r.get("capital") or {}).get("vol") or {}).get("turnover")
@@ -764,7 +786,8 @@ def _process_one(symbol: str):
             ],
             "inds": _inds_disp, "inds_hidden": _inds_hidden,
             "struct": _build_struct(r, df),
-            "pg": sorted(groups), "sg": sigs, "fm": formulas, "tc": tac_names,
+            "pg": sorted(groups), "sg": sigs, "ssg": sell_sigs,
+            "fm": formulas, "tc": tac_names,
             "k": _build_chart(data_mod, symbol),
         }
         # —— 基本面（ROUND6）：估值读主进程预热的腾讯批量行情缓存，
@@ -835,7 +858,8 @@ def _search_entry(rec: dict, symbol: str) -> dict:
         "cap3": rec["cap"].get("net3"), "csd": rec["cap"].get("sd"),
         "turn": rec.get("turn"),
         "hold": rec["holding"], "d": rec["date"], "fr": rec["fresh"],
-        "pg": rec["pg"], "sg": rec["sg"], "fm": rec["fm"],
+        "pg": rec["pg"], "sg": rec["sg"], "ssg": rec.get("ssg", []),
+        "fm": rec["fm"],
         "tc": rec["tc"], "stg": rec["stg"]["stage"],
         "st": rec["strats"],
     }
@@ -1345,11 +1369,11 @@ def main() -> None:
     lhb_meta: dict = {}
     lhb_board_date = ""
     try:
-        from app.lhb import fetch_lhb, fetch_market_board
+        from app.lhb import fetch_lhb, fetch_lhb_suite
 
         seat_cache: dict = {}
         universe = {e["c"] for e in search_idx}
-        board = fetch_market_board(universe, seat_cache=seat_cache)
+        board = fetch_lhb_suite(universe, seat_cache=seat_cache)
         board["generated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M")
         with open(os.path.join(args.out, "lhb.json"), "w", encoding="utf-8") as f:
             json.dump(board, f, ensure_ascii=False, separators=(",", ":"))
@@ -1421,8 +1445,19 @@ def main() -> None:
         _board(f"pat:{g}", f"形态 · {g}", "",
                [e["c"] for e in by_score if g in e.get("pg", [])])
     for key, title, note in SIG_DEFS:
-        _board(f"sig:{key}", f"信号 · {title}", note,
+        _board(f"sig:{key}", f"信号买入 · {title}", note,
                [e["c"] for e in by_score if key in e.get("sg", [])])
+    SELL_SIG_DEFS = [
+        ("td_sell", "神奇九转卖出", "神奇九转（TD 序列）卖出结构完成"),
+        ("macd_dead_cross", "MACD 死叉", "DIF 今日下穿 DEA"),
+        ("boll_break_down", "布林带下轨跌破", "收盘今日下穿布林下轨（20,2）"),
+        ("rsi_overbought_fall", "RSI 超买拐头", "RSI(14) 昨日 >70、今日拐头向下"),
+        ("kdj_dead_cross", "KDJ 死叉", "K 今日下穿 D 且 K>50"),
+        ("vol_break60_down", "放量跌破 MA60", "收盘下穿 MA60 且量比 ≥1.5"),
+    ]
+    for key, title, note in SELL_SIG_DEFS:
+        _board(f"ssig:{key}", f"信号卖出 · {title}", note,
+               [e["c"] for e in by_score if key in e.get("ssg", [])])
     for tname in sorted({t for e in search_idx for t in e.get("tc", [])}):
         _board(f"tac:{tname}", f"战法 · {tname}", "日线近似识别",
                [e["c"] for e in by_score if tname in e.get("tc", [])])
@@ -1862,6 +1897,7 @@ def main() -> None:
             "sector_decisions": (v2_market.get("sector_decisions") or {}).get("sectors", []),
             "sector_overview": (lambda ov: {"top10": ov.get("top10", []),
                                             "avoid5": ov.get("avoid5", []),
+                                            "industries": ov.get("industries", []),
                                             "states": ov.get("states", {}),
                                             "total": ov.get("total", 0),
                                             "note": ov.get("note", ""),

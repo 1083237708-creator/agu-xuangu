@@ -55,7 +55,7 @@ _HEADERS = {"Referer": "https://gu.qq.com/", "User-Agent": "Mozilla/5.0"}
 SPARK_DAYS = 60
 DETAIL_TOP_N = 30
 MIN_UNIVERSE = 500  # 清单低于此数视为抓取异常（全量应在 1000+）
-ETF_NOTE = "ETF 不参与个股综合评分/战法/资金评分；清单为新浪全量口径，行情为腾讯批量快照；规模=腾讯行情总市值（ETF 口径即基金规模），溢价率=现价/IOPV−1（腾讯行情 IOPV 字段）；详情页 K 线/副图/关键价位/四论为个股同一引擎在 ETF 日线上的参考计算"
+ETF_NOTE = "ETF/LOF 不参与个股综合评分/战法/资金评分；清单为新浪全量口径（ETF基金+LOF基金两类，行内 k 字段区分），行情为腾讯批量快照；规模=腾讯行情总市值（基金口径即基金规模），溢价率=现价/IOPV−1（腾讯行情 IOPV 字段；LOF 无 IOPV 时用腾讯官方溢价率字段[77]，两者皆无标缺失）；详情页 K 线/副图/关键价位/四论为个股同一引擎在基金日线上的参考计算；买卖点信号区仍只算 ETF 成交额前 60（口径不变）"
 
 
 def _f(x) -> float | None:
@@ -75,28 +75,42 @@ def _r3(x) -> float | None:
 
 
 def fetch_universe() -> tuple[list[dict], str, dict]:
-    """全量场内 ETF 清单（新浪）。返回 (universe, source_label, sina_quotes)。
+    """全量场内 ETF+LOF 清单（新浪）。返回 (universe, source, sina_quotes)。
 
-    universe: [{sym: sh510300, code: 510300, name}]（仅 sh/sz，去重）；
+    universe: [{sym, code, name, kind: ETF|LOF}]（仅 sh/sz，去重；
+    2026-12-11 补齐 LOF：新浪 LOF基金 分类约 359 只）。LOF 清单抓取
+    失败只缺 LOF 并在 source 标注，不拖垮 ETF；ETF 清单失败照常抛错。
     sina_quotes: {sym: {price, pct, prev, amount, volume}} 作腾讯缺失兜底。
     """
     import akshare as ak
 
-    df = ak.fund_etf_category_sina(symbol="ETF基金")
     universe: list[dict] = []
     sina_q: dict[str, dict] = {}
     seen: set[str] = set()
-    for _, r in df.iterrows():
-        sym = str(r.get("代码") or "").strip().lower()
-        if not sym.startswith(("sh", "sz")) or sym in seen:
+    lof_note = ""
+    for symbol, kind in (("ETF基金", "ETF"), ("LOF基金", "LOF")):
+        try:
+            df = ak.fund_etf_category_sina(symbol=symbol)
+        except Exception as e:  # noqa: BLE001
+            if kind == "ETF":
+                raise
+            lof_note = f"；LOF 清单抓取失败（缺失）：{str(e)[:60]}"
             continue
-        seen.add(sym)
-        name = str(r.get("名称") or sym)
-        universe.append({"sym": sym, "code": sym[2:], "name": name})
-        sina_q[sym] = {"price": _f(r.get("最新价")), "pct": _f(r.get("涨跌幅")),
-                       "prev": _f(r.get("昨收")), "amount": _f(r.get("成交额")),
-                       "volume": _f(r.get("成交量"))}
-    return universe, "新浪 ETF 分类清单（AKShare fund_etf_category_sina）", sina_q
+        for _, r in df.iterrows():
+            sym = str(r.get("代码") or "").strip().lower()
+            if not sym.startswith(("sh", "sz")) or sym in seen:
+                continue
+            seen.add(sym)
+            name = str(r.get("名称") or sym)
+            universe.append({"sym": sym, "code": sym[2:], "name": name,
+                             "kind": kind})
+            sina_q[sym] = {"price": _f(r.get("最新价")),
+                           "pct": _f(r.get("涨跌幅")),
+                           "prev": _f(r.get("昨收")),
+                           "amount": _f(r.get("成交额")),
+                           "volume": _f(r.get("成交量"))}
+    return universe, ("新浪 ETF+LOF 分类清单"
+                      "（AKShare fund_etf_category_sina）" + lof_note), sina_q
 
 
 def _fetch_quotes(symbols: list[str]) -> dict[str, list[str]]:
@@ -142,8 +156,9 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
     """
     t0 = time.time()
     universe, source, sina_q = fetch_universe()
-    if len(universe) < MIN_UNIVERSE:
-        raise RuntimeError(f"ETF 清单仅 {len(universe)} 只 < {MIN_UNIVERSE}，"
+    etf_n = sum(1 for u in universe if u.get("kind") == "ETF")
+    if etf_n < MIN_UNIVERSE:
+        raise RuntimeError(f"ETF 清单仅 {etf_n} 只 < {MIN_UNIVERSE}，"
                            "疑似抓取异常，放弃生成")
     symbols = [u["sym"] for u in universe]
     quotes = _fetch_quotes(symbols)
@@ -167,6 +182,10 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
             iopv = _f(p[78]) if len(p) > 78 else None
             prem = round((price / iopv - 1) * 100, 2) \
                 if (price and iopv) else None
+            if prem is None and len(p) > 77:
+                # LOF 无 IOPV 字段（实测为空），腾讯 [77] 为官方溢价率
+                # （现价/净值−1），作 LOF 溢价口径；ETF 已交叉核对一致
+                prem = _r2(_f(p[77]))
         elif sq.get("price"):
             price, pct, prev_c = sq["price"], sq["pct"], sq["prev"]
             amount = int(sq["amount"]) if sq.get("amount") else None
@@ -179,6 +198,7 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
             mcap = iopv = prem = None
         spark = sparks.get(sym) or (prev_rows.get(sym) or {}).get("spark")
         rows.append({"c": u["code"], "s": sym, "n": name,
+                     "k": u.get("kind", "ETF"),
                      "p": _r3(price), "pct": _r2(pct), "prev": _r3(prev_c),
                      "amount": amount,
                      "turnover": _r2(turnover) if turnover is not None else None,
@@ -198,7 +218,8 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
             from app import data as _dm
             from app.diag import _df_bars, etf_signals
 
-            pool = [r for r in rows if r["amount"]][:60]
+            pool = [r for r in rows
+                    if r["amount"] and r.get("k", "ETF") == "ETF"][:60]
 
             def _bars_of(sym):
                 try:
@@ -225,6 +246,8 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
     etf = {
         "generated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"),
         "source": source, "total": len(universe), "quoted": quoted,
+        "etf_total": etf_n,
+        "lof_total": sum(1 for u in universe if u.get("kind") == "LOF"),
         "spark_count": spark_n,
         "details": (prev or {}).get("details", []),
         "detail_date": (prev or {}).get("detail_date"),
@@ -235,7 +258,8 @@ def build_etf(out_dir: str, *, with_sparks: bool = False,
     os.makedirs(out_dir, exist_ok=True)
     with open(os.path.join(out_dir, "etf.json"), "w", encoding="utf-8") as f:
         json.dump(etf, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"[info] etf.json：清单 {len(universe)} 只，行情覆盖 {quoted} 只，"
+    print(f"[info] etf.json：清单 {len(universe)} 只（ETF {etf_n} / "
+          f"LOF {etf['lof_total']}），行情覆盖 {quoted} 只，"
           f"迷你走势 {spark_n} 只（新拉 {len(sparks)}），"
           f"耗时 {time.time() - t0:.0f}s", flush=True)
     return etf
@@ -321,6 +345,7 @@ def _detail_one(data_mod, r: dict, ddir: str) -> str | None:
     lv = key_levels(df, th)
     det = {
         "code": r["c"], "sym": r["s"], "name": r["n"],
+        "kind": r.get("k", "ETF"),
         "date": last["date"].strftime("%Y-%m-%d"),
         "quote": {
             "open": _r3(last["open"]), "high": _r3(last["high"]),
@@ -361,8 +386,8 @@ def _detail_one(data_mod, r: dict, ddir: str) -> str | None:
             {"k": "波浪", "d": th["wave"]["dir"],
              "txt": th["wave"].get("label", "")},
         ],
-        "note": "ETF 不参与个股综合评分/战法/资金/筹码；K 线、副图、关键价位"
-                "与四论为个股同一引擎在 ETF 日线上的计算，仅供参考",
+        "note": "ETF/LOF 不参与个股综合评分/战法/资金/筹码；K 线、副图、"
+                "关键价位与四论为个股同一引擎在基金日线上的计算，仅供参考",
     }
     # 指标状态（台面整理轮）：与个股详情同一台面口径（display/hidden），
     # 失败只缺该段不中断详情生成。ETF 无换手序列，不注入换手率状态项。

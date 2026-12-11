@@ -353,7 +353,7 @@
 <nav>
   <button data-v="home" class="on">总览</button>
   <button data-v="quant">选股</button>
-  <button data-v="etf">ETF</button>
+  <button data-v="etf">ETF/LOF</button>
   <button data-v="news">消息</button>
   <button data-v="mood">情绪</button>
   <button data-v="nteam">国家队</button>
@@ -431,6 +431,23 @@ async function loadMarket(){
     if (r.ok) { MKT = await r.json(); renderHome(); }
   } catch (e) { /* market.json 缺失时首页照常只显示评分榜 */ }
 }
+/* ---------- 行业全量搜索/排序（2026-12-11） ---------- */
+let indSortKey = "score";
+function indFullRows(list){
+  const q = ((document.getElementById("indq") || {}).value || "").trim();
+  let rows = (list || window.__ovwIndustries || []).slice();
+  if (q) rows = rows.filter(x => x.industry.includes(q));
+  rows.sort((a, b) => ((b[indSortKey] ?? -1e9) - (a[indSortKey] ?? -1e9)));
+  const shown = rows.slice(0, 30);
+  return (shown.map(x => `<div class="th-item"><span class="pill" style="border-color:${scoreColor(x.score)};color:${scoreColor(x.score)};font-weight:700">${escT(x.state)} ${x.score}</span>
+     <b>${sectorLink(x.industry)}</b> <span class="muted">今日 <span class="${cls(x.chg)}">${sgn(x.chg)}</span> · 20日 ${x.chg20 == null ? "—" : `<span class="${cls(x.chg20)}">${sgn(x.chg20)}</span>`} · 资金 <span class="${cls(x.net_yi)}">${x.net_yi > 0 ? "+" : ""}${fmt(x.net_yi)}亿</span> · ${x.pos_zone ? x.pos_zone + " " + fmt(x.pos * 100, 0) + "%" : "位置缺失"} · 上涨 ${fmt(x.up_ratio, 0)}%</span></div>`).join("")
+    || '<p class="muted">没有匹配的行业。</p>')
+    + (rows.length > 30 ? `<p class="muted" style="margin:4px 2px 0">共 ${rows.length} 个行业，仅显示前 30（按当前排序），搜索可定位其余。</p>` : "");
+}
+function indFullRender(){
+  const host = document.getElementById("indFullList");
+  if (host) host.innerHTML = indFullRows(window.__ovwIndustries || []);
+}
 function marketPanel(){
   if (!MKT) return "";
   const st = MKT.sentiment || {}, ov = MKT.overseas || {};
@@ -453,13 +470,20 @@ function marketPanel(){
      <b>${sectorLink(x.industry)}</b> <span class="muted">${x.pos_zone ? x.pos_zone + "（分位 " + fmt(x.pos * 100, 0) + "%）" : "位置缺失"} · 20日 ${x.chg20 == null ? "—" : sgn(x.chg20)}${x.resonance ? ` · 共振 ${escT(x.resonance)}（转多 ${x.turned_bull ?? 0} / 转空 ${x.turned_bear ?? 0}）` : (x.bull14 != null ? ` · 共振 ${x.bull14}/14多` : " · 共振缺失")}</span>
      <div class="t muted">${escT(x.advice || "")}</div></div>`;
   const ovw = MKT.sector_overview || {};
+  window.__ovwIndustries = ovw.industries || [];
   const dir = ovw.direction;
   const dirHtml = dir ? `<div class="box"><h3>市场方向：<span style="color:${scoreColor(dir.major_avg)}">${escT(dir.label)}</span> <span class="muted" style="font-weight:400">主要指数评分均值 ${fmt(dir.major_avg, 1)}</span></h3><div class="muted" style="line-height:1.6">${escT(dir.advice || "")}</div></div>` : "";
   const ovwHtml = (ovw.top10 && ovw.top10.length) ? dirHtml + `<div class="box"><h3>行业指数概览 · 最强 Top 10（同花顺行业口径，非申万）</h3>
     <div class="muted" style="margin-bottom:4px">状态分布：${Object.entries(ovw.states || {}).map(([k, v]) => `${k} ${v}`).join(" · ")}（共 ${ovw.total || 0} 个行业）· 位置比形态更重要：优先低位+偏强，回避高位+空头</div>
     ${ovw.top10.map(ovwRow).join("")}</div>
     <div class="box"><h3>行业指数概览 · 最弱规避 Top 5</h3>${(ovw.avoid5 || []).map(ovwRow).join("")}
-    <div class="muted" style="margin-top:4px;line-height:1.6">${escT(ovw.note || "")}</div></div>` : "";
+    <div class="muted" style="margin-top:4px;line-height:1.6">${escT(ovw.note || "")}</div></div>
+    ${(ovw.industries && ovw.industries.length) ? `<div class="box"><h3>行业全量 · ${ovw.industries.length} 个（可搜索 / 排序）</h3>
+    <div class="searchbox" style="position:static"><input id="indq" type="search" placeholder="搜索行业，如：半导体" autocomplete="off" oninput="indFullRender()"></div>
+    <div class="chipgrid">${[["score","评分"],["chg","今日涨幅"],["chg20","20日涨幅"],["net_yi","资金净额"],["pos","位置分位"],["up_ratio","上涨占比"]].map(([k,t]) => `<a href="javascript:void(0)" onclick="indSortKey='${k}';indFullRender()">${t}↓</a>`).join("")}</div>
+    <div id="indFullList">${indFullRows(ovw.industries)}</div>
+    <div class="muted" style="margin-top:4px">同花顺行业口径全量发布；点行业名看详情。排序默认评分降序，搜索过滤全部行业。</div></div>`
+    : `<div class="box"><h3>行业全量</h3><div class="muted">全量行业数据缺失（旧构建仅发布 Top10/规避5，下一次日构建后补齐）。</div></div>`}` : "";
   return `<h2 class="sec">情绪与外围</h2>
   <div class="box"><h3>市场情绪：<span style="color:${scoreColor(st.score || 50)}">${st.phase || "缺失"} ${st.score ?? "—"} 分</span>
     <span class="muted" style="font-weight:400">（${st.date || ""}）</span></h3>
@@ -959,7 +983,9 @@ function renderSectorDetail(){
   const dec = ((MKT && MKT.sector_decisions) || []).find(x => x.industry === name);
   const fund = ((MKT && MKT.sector_fund_top10) || []).find(x => x.name === name);
   const ovwAll = MKT && MKT.sector_overview
-    ? (MKT.sector_overview.top10 || []).concat(MKT.sector_overview.avoid5 || []) : [];
+    ? (MKT.sector_overview.industries && MKT.sector_overview.industries.length
+        ? MKT.sector_overview.industries
+        : (MKT.sector_overview.top10 || []).concat(MKT.sector_overview.avoid5 || [])) : [];
   const ovw = ovwAll.find(x => x.industry === name);
   const rot = ROT && ROT.industries
     ? (ROT.industries.top || []).concat(ROT.industries.bottom || []).find(x => x.name === name) : null;
@@ -1403,6 +1429,70 @@ function lhbRecordHtml(rec){
     <div class="kv"><span class="k">成交额 / 买入 / 卖出</span><span class="val">${wanTxt(rec.deal_wan)} / ${wanTxt(rec.buy_wan)} / ${wanTxt(rec.sell_wan)}</span></div>
     ${inst}${seats}</div>`;
 }
+/* 龙虎榜三件套（2026-12-11）：每日/异动、席位统计、个股席位累计 */
+let lhbSeatSort = "net20";
+function lhbAnomCard(x, i, valHtml, sub){
+  const e = byPlain[x.c];
+  return `<div class="card" ${e ? `onclick="openDetail('${e.s}')"` : ""}>
+    <div class="rank">${i + 1}</div>
+    <div class="grow"><div class="nm">${escT(x.n)}${x.mb === false ? '<span class="tag">非主板</span>' : ""}</div>
+    <div class="cd">${x.c} · 当日 <span class="${cls(x.chg)}">${sgn(x.chg)}</span>${sub ? " · " + sub : ""}</div></div>
+    <div class="price"><div class="p" style="font-size:15px">${valHtml}</div></div></div>`;
+}
+function lhbSuiteHtml(){
+  const su = LHB && LHB.suite;
+  if (!su) return `<h2 class="sec">龙虎榜三件套</h2><div class="box"><div class="muted">每日汇总 / 资金异动 / 席位统计数据缺失（旧构建 lhb.json 无 suite，晚间刷新后补齐）。</div></div>`;
+  const daily = (su.daily || []).map(d => `<div class="kv"><span class="k">${escT(d.d)} · 上榜 ${d.count} 只</span>
+    <span class="val">净 <span class="${cls(d.net_yi)}" style="font-weight:700">${d.net_yi > 0 ? "+" : ""}${fmt(d.net_yi)}亿</span> · 买 ${fmt(d.buy_yi)}亿 / 卖 ${fmt(d.sell_yi)}亿 · 机构 ${d.inst_net_yi == null ? "缺失" : `<span class="${cls(d.inst_net_yi)}">${d.inst_net_yi > 0 ? "+" : ""}${fmt(d.inst_net_yi)}亿</span>`}</span></div>`).join("");
+  const an = su.anomalies || {};
+  const anomSec = (title, rows, valFn, subFn) => (rows && rows.length)
+    ? `<div class="muted" style="margin:10px 0 4px;font-weight:700">${title}</div>` + rows.map((x, i) => lhbAnomCard(x, i, valFn(x), subFn ? subFn(x) : "")).join("") : "";
+  const netVal = x => `<span class="${cls(x.net_wan)}">${wanTxt(x.net_wan)}</span>`;
+  return `<h2 class="sec">每日榜单 · 近 ${(su.daily || []).length} 个交易日</h2>
+  <div class="box">${daily || '<div class="muted">每日汇总缺失。</div>'}</div>
+  <h2 class="sec">资金异动 · ${escT(an.date || LHB.date || "")}</h2>
+  ${anomSec("净买入 Top 10", an.net_buy, netVal, x => escT(x.reason || ""))}
+  ${anomSec("净卖出 Top 10", an.net_sell, netVal, x => escT(x.reason || ""))}
+  ${anomSec("成交额 Top 10", an.deal, x => wanTxt(x.deal_wan), x => "净 " + wanTxt(x.net_wan))}
+  ${anomSec("换手率 Top 10", an.turnover, x => fmt(x.turnover) + "%", x => "净 " + wanTxt(x.net_wan))}
+  ${anomSec("近 5 日连续上榜（≥3 天）", an.repeat5, x => x.days + "天", x => "5日净 " + wanTxt(x.net_wan))}
+  <h2 class="sec">席位统计 · 净额 / 胜率 / 活跃</h2>
+  <p class="muted" style="margin:0 2px 6px;line-height:1.6">展示 ${(su.seats || []).length} 个席位（近 20 日活跃共 ${su.seat_total ?? "—"} 个，按 20 日净额绝对值取前 40 + 已识别游资/机构席位）。点标签切换排序。</p>
+  <div class="chipgrid">${[["net20","20日净额"],["net5","5日净额"],["active20","活跃次数"],["win5","胜率5日"],["win20","胜率20日"]].map(([k,t]) => `<a href="javascript:void(0)" onclick="lhbSeatSort='${k}';document.getElementById('lhbSeats').innerHTML=lhbSeatRows()">${t}↓</a>`).join("")}</div>
+  <div id="lhbSeats">${lhbSeatRows()}</div>
+  <p class="muted" style="margin:6px 2px;line-height:1.6">${escT(su.note || "")}</p>`;
+}
+function lhbSeatRows(){
+  const su = (LHB && LHB.suite) || {};
+  const rows = (su.seats || []).slice();
+  const keyFn = {net20: r => Math.abs(r.w20.net_wan), net5: r => Math.abs(r.w5.net_wan),
+    active20: r => r.w20.events,
+    win5: r => (r.win5.win == null ? -1 : r.win5.win),
+    win20: r => (r.win20.win == null ? -1 : r.win20.win)}[lhbSeatSort] || (r => Math.abs(r.w20.net_wan));
+  rows.sort((a, b) => keyFn(b) - keyFn(a));
+  const winTxt = (w, label) => w.win == null
+    ? `${label}胜率 缺失(n=${w.n})`
+    : `${label}胜率 <b style="color:${w.win >= 50 ? "#ef5350" : "#26a69a"}">${fmt(w.win, 1)}%</b>(n=${w.n}·均${w.avg > 0 ? "+" : ""}${fmt(w.avg)}%)`;
+  const netSpan = v => `<span class="${cls(v)}">${v > 0 ? "+" : ""}${wanTxt(v)}</span>`;
+  return rows.map(r => `<div class="box" style="padding:10px 12px">
+    <div style="font-size:14px;font-weight:700">${escT(r.name)}${r.tag ? `<span class="seattag" title="${escT(r.style || "")}">${escT(r.tag)}</span>` : ""}</div>
+    <div class="muted" style="margin-top:3px;line-height:1.7">净额 5日 ${netSpan(r.w5.net_wan)} · 10日 ${netSpan(r.w10.net_wan)} · 20日 ${netSpan(r.w20.net_wan)}<br>
+    活跃 20日 ${r.w20.events}次/${r.w20.stocks}股 · 5日 ${r.w5.events}次 · 最近 ${escT(r.last || "—")}<br>
+    ${winTxt(r.win5, "5日")} · ${winTxt(r.win10, "10日")} · ${winTxt(r.win20, "20日")}</div></div>`).join("")
+    || '<p class="muted">席位统计缺失。</p>';
+}
+function lhbCumHtml(x){
+  if (!x.cum) return '<div class="muted" style="margin-top:6px">席位累计缺失（近 20 日无席位事件或席位明细未取到）</div>';
+  const line = (w, label) => {
+    const c = x.cum[w] || {};
+    const seatTxt = a => `${escT(a.tag || a.name)} <span class="${cls(a.net_wan)}">${a.net_wan > 0 ? "+" : ""}${wanTxt(a.net_wan)}</span>`;
+    return `<div class="kv"><span class="k">${label}累计净 <span class="${cls(c.net_wan)}">${c.net_wan > 0 ? "+" : ""}${wanTxt(c.net_wan)}</span></span>
+      <span class="val" style="text-align:right">买 ${(c.buy || []).map(seatTxt).join(" · ") || "—"}<br>卖 ${(c.sell || []).map(seatTxt).join(" · ") || "—"}</span></div>`;
+  };
+  return `<div style="border-top:1px solid var(--line);padding-top:8px;margin-top:8px">
+    <div class="muted" style="margin-bottom:2px;font-weight:700">个股席位累计（近 20 日上榜 ${x.cum.days20} 天）</div>
+    ${line("w5", "5日")}${line("w10", "10日")}${line("w20", "20日")}</div>`;
+}
 async function loadLhb(force){
   if (lhbLoaded && !force) { renderLhb(); return; }
   try {
@@ -1419,17 +1509,19 @@ function renderLhb(){
   $("#v-lhb").innerHTML = `
     <p class="muted" style="margin:2px 2px 4px">榜单日期 <b style="color:var(--gold)">${escT(LHB.date || "—")}</b> · 生成于 ${escT(LHB.generated_at || "—")}</p>
     <p class="muted" style="margin:0 2px 8px;line-height:1.6">来源：${escT(LHB.source || "")}。席位标签来自 UZI 游资席位百科匹配，匹配不上显示营业部全名；「机构专用」「沪股通专用」为席位原名。官方榜单傍晚发布：15:35 日构建放最近交易日榜，晚间约 18:00 刷新当日榜，页面日期即榜单实际日期。</p>
+    ${lhbSuiteHtml()}
+    <h2 class="sec">最新榜单个股 · 席位明细与累计</h2>
     <label class="muted" style="display:block;margin:0 2px 10px"><input type="checkbox" id="lhbMb" ${lhbMainOnly ? "checked" : ""}> 只看主板非 ST（全市场共 ${LHB.count ?? (LHB.stocks || []).length} 只上榜）</label>
     ${stocks.map(x => {
       const e = byPlain[x.c];
       const head = `<div class="grow"><div class="nm">${escT(x.n)}${x.mb === false ? '<span class="tag">非主板</span>' : ""}</div>
         <div class="cd">${x.c} · 当日涨跌 <span class="${cls(x.chg)}">${sgn(x.chg)}</span></div></div>`;
       return `<div class="box">${e ? `<div class="card" style="box-shadow:none;padding:0;margin:0" onclick="openDetail('${e.s}')">${head}<div class="price"><div class="p">${fmt(e.p)}</div><div class="chg ${cls(e.chg)}">${sgn(e.chg)}</div></div></div>` : `<div style="display:flex">${head}</div>`}
-      ${(x.records || []).map(lhbRecordHtml).join("")}</div>`;
+      ${(x.records || []).map(lhbRecordHtml).join("")}${lhbCumHtml(x)}</div>`;
     }).join("") || '<p class="muted">该范围下无上榜股票。</p>'}`;
   const cb = $("#lhbMb");
   if (cb) cb.addEventListener("change", () => { lhbMainOnly = cb.checked; renderLhb(); });
-  foldify($("#v-lhb"), 0, "box");
+  foldify($("#v-lhb"), 1, "box");
 }
 
 /* ---------- ETF 专栏（etf.json + etfdata/<code>.json） ----------
@@ -1452,7 +1544,7 @@ function etfCard(r, i, valHtml){
   const sym = (/^[59]/.test(r.c) ? "sh" : "sz") + r.c;
   return `<div class="card" onclick="openEtfDetail('${r.c}')" data-rq="${sym}">
     <div class="rank">${i + 1}</div>
-    <div class="grow"><div class="nm">${escT(r.n)}</div>
+    <div class="grow"><div class="nm">${escT(r.n)}${r.k === "LOF" ? '<span class="tag">LOF</span>' : ""}</div>
     <div class="cd">${r.c} · 成交 ${amtTxt(r.amount)} · 换手 ${r.turnover == null ? "—" : fmt(r.turnover) + "%"}${r.mcap != null ? ` · 规模 ${fmt(r.mcap, 1)}亿` : ""}${r.prem != null ? ` · 溢价 <span class="${cls(r.prem)}">${r.prem > 0 ? "+" : ""}${fmt(r.prem)}%</span>` : ""}</div></div>
     <canvas class="etfspark" data-c="${r.c}" style="width:72px;height:18px;flex:0 0 auto"></canvas>
     <div class="price"><div class="p"${valHtml ? "" : ' data-rq-p data-rq-dec="3"'}>${valHtml || fmt(r.p, 3)}</div><div class="chg ${cls(r.pct)}" data-rq-c>${sgn(r.pct)}</div></div></div>`;
@@ -1487,23 +1579,31 @@ function etfSignalsHtml(){
 function renderEtf(){
   if (!ETFD) return;
   const rows = ETFD.rows || [];
-  const byAmt = rows.slice(0, 10);
-  const byGain = rows.filter(r => r.pct != null).slice().sort((a, b) => b.pct - a.pct).slice(0, 10);
-  const byLoss = rows.filter(r => r.pct != null).slice().sort((a, b) => a.pct - b.pct).slice(0, 10);
-  const byMcap = rows.filter(r => r.mcap != null).slice().sort((a, b) => b.mcap - a.mcap).slice(0, 10);
-  const byPrem = rows.filter(r => r.prem != null).slice().sort((a, b) => b.prem - a.prem).slice(0, 10);
-  const shown = [...byAmt, ...byGain, ...byLoss, ...byMcap, ...byPrem];
+  const etfRows = rows.filter(r => (r.k || "ETF") === "ETF");
+  const lofRows = rows.filter(r => r.k === "LOF");
+  const byAmt = etfRows.slice(0, 10);
+  const byGain = etfRows.filter(r => r.pct != null).slice().sort((a, b) => b.pct - a.pct).slice(0, 10);
+  const byLoss = etfRows.filter(r => r.pct != null).slice().sort((a, b) => a.pct - b.pct).slice(0, 10);
+  const byMcap = etfRows.filter(r => r.mcap != null).slice().sort((a, b) => b.mcap - a.mcap).slice(0, 10);
+  const byPrem = etfRows.filter(r => r.prem != null).slice().sort((a, b) => b.prem - a.prem).slice(0, 10);
+  const lofAmt = lofRows.slice().sort((a, b) => (b.amount || 0) - (a.amount || 0)).slice(0, 10);
+  const lofGain = lofRows.filter(r => r.pct != null).slice().sort((a, b) => b.pct - a.pct).slice(0, 10);
+  const lofPrem = lofRows.filter(r => r.prem != null).slice().sort((a, b) => b.prem - a.prem).slice(0, 10);
+  const shown = [...byAmt, ...byGain, ...byLoss, ...byMcap, ...byPrem, ...lofAmt, ...lofGain, ...lofPrem];
   $("#v-etf").innerHTML = `
-    <p class="muted" style="margin:2px 2px 8px;line-height:1.6">场内 ETF 共 <b style="color:var(--gold)">${ETFD.total ?? "—"}</b> 只 · 行情覆盖 ${ETFD.quoted ?? "—"} 只 · 更新于 ${escT(ETFD.generated_at || "—")}<br>
-    清单来源：${escT(ETFD.source || "")}；行情为腾讯批量快照。<b>ETF 不参与个股综合评分 / 战法 / 资金评分</b>；全部有行情的 ETF 均可点开看 K 线、副图、关键价位与四论（同一引擎在 ETF 日线上的参考计算）。规模 = 腾讯行情总市值（ETF 口径即基金规模）；溢价率 = 现价 / IOPV − 1，无 IOPV 的不进溢价榜。</p>
+    <p class="muted" style="margin:2px 2px 8px;line-height:1.6">场内 ETF <b style="color:var(--gold)">${ETFD.etf_total ?? etfRows.length}</b> 只 · LOF <b style="color:var(--gold)">${ETFD.lof_total ?? lofRows.length}</b> 只 · 行情覆盖 ${ETFD.quoted ?? "—"} 只 · 更新于 ${escT(ETFD.generated_at || "—")}<br>
+    清单来源：${escT(ETFD.source || "")}；行情为腾讯批量快照。<b>ETF/LOF 不参与个股综合评分 / 战法 / 资金评分</b>；全部有行情的 ETF/LOF 均可点开看 K 线、副图、关键价位与四论（同一引擎在基金日线上的参考计算）。规模 = 腾讯行情总市值（基金口径即基金规模）；溢价率 = 现价 / IOPV − 1（LOF 无 IOPV 时用腾讯官方溢价率字段，两者皆无标缺失）。${lofRows.length ? "" : "LOF 清单本轮缺失（旧构建或抓取失败）。"}</p>
     ${etfSignalsHtml()}
-    <div class="searchbox"><input id="etfq" type="search" placeholder="搜索 ETF 名称或代码" autocomplete="off"></div>
+    <div class="searchbox"><input id="etfq" type="search" placeholder="搜索 ETF/LOF 名称或代码" autocomplete="off"></div>
     <div id="etflist">
     ${etfBoardHtml("成交额榜", byAmt)}
     ${etfBoardHtml("涨幅榜", byGain)}
     ${etfBoardHtml("跌幅榜", byLoss)}
     ${etfBoardHtml("规模榜", byMcap, r => fmt(r.mcap, 1) + "亿", "规模为腾讯行情总市值字段（亿元）；无该字段的 ETF 不入榜。")}
     ${etfBoardHtml("溢价率榜", byPrem, r => `<span class="${cls(r.prem)}">${r.prem > 0 ? "+" : ""}${fmt(r.prem)}%</span>`, "溢价率 = 现价 / IOPV − 1（IOPV 为腾讯行情参考净值）；折价为负。")}
+    ${lofRows.length ? etfBoardHtml("LOF 成交额榜", lofAmt) +
+      etfBoardHtml("LOF 涨幅榜", lofGain) +
+      etfBoardHtml("LOF 溢价率榜", lofPrem, r => `<span class="${cls(r.prem)}">${r.prem > 0 ? "+" : ""}${fmt(r.prem)}%</span>`, "LOF 溢价为腾讯官方溢价率字段（无 IOPV）；字段缺失的不入榜。") : ""}
     </div>`;
   drawEtfSparks(shown);
   foldify($("#etflist"), 1);
@@ -1512,7 +1612,7 @@ function renderEtf(){
     const q = inp.value.trim();
     const hits = q ? rows.filter(r => r.n.includes(q) || r.c.includes(q)).slice(0, 100) : byAmt;
     $("#etflist").innerHTML = `<h2 class="sec">${q ? `搜索结果 ${hits.length} 只` : "成交额榜 Top 10"}</h2>` +
-      (hits.length ? hits.map((r, i) => etfCard(r, i)).join("") : '<p class="muted">没有匹配的 ETF。</p>');
+      (hits.length ? hits.map((r, i) => etfCard(r, i)).join("") : '<p class="muted">没有匹配的 ETF/LOF。</p>');
     drawEtfSparks(hits);
     foldify($("#etflist"), 1);
   });
@@ -1535,7 +1635,7 @@ function renderEtfDetail(d){
   $("#v-detail").innerHTML = `
     <div style="display:flex;align-items:baseline;gap:8px;margin:4px 2px 2px">
       <span class="nm" style="font-size:19px">${escT(d.name)}</span><span class="muted">${d.code} · ${d.date}</span>
-      <span class="tag">ETF</span></div>
+      <span class="tag">${escT(d.kind || "ETF")}</span></div>
     <div style="display:flex;align-items:baseline;gap:10px;margin:0 2px 10px" data-lq="${(/^[59]/.test(d.code) ? "sh" : "sz") + d.code}">
       <span style="font-size:26px;font-weight:800" class="${cls(q.chg)}" data-lq-pc><span data-lq-p data-lq-dec="3">${fmt(q.close, 3)}</span></span>
       <span class="chg ${cls(q.chg)}" style="font-size:15px" data-lq-c>${sgn(q.chg)}</span>
@@ -3413,6 +3513,19 @@ function renderDetail(){
   const stratSigBlock = ssRows ? `<div class="box"><h3>策略信号（本标的回放）</h3>
     <table class="mini"><tr><th>战法</th><th>最近信号</th><th>状态</th><th>触发</th><th>5日胜率</th><th>20日胜率</th></tr>${ssRows}</table>
     <div class="muted" style="margin-top:4px;line-height:1.6">${escT(s.ss_note || "")}；胜率为历史样本统计，不代表未来表现。</div></div>` : "";
+  const sigPillsHtml = (st) => {
+    const LBL = {td_buy:"九转买入", macd_cross:"MACD金叉", boll_break:"布林上轨突破",
+      rsi_rebound:"RSI超卖反弹", kdj_cross:"KDJ金叉", vol_break60:"放量破MA60",
+      td_sell:"九转卖出", macd_dead_cross:"MACD死叉", boll_break_down:"布林下轨跌破",
+      rsi_overbought_fall:"RSI超买拐头", kdj_dead_cross:"KDJ死叉", vol_break60_down:"放量跌破MA60"};
+    if (st.sg === undefined && st.ssg === undefined)
+      return '<span class="muted">信号数据缺失（旧构建）</span>';
+    const pill = (k, side) => `<span class="pill" style="border-color:${side === "buy" ? "#ef5350" : "#26a69a"};color:${side === "buy" ? "#ef5350" : "#26a69a"}">${side === "buy" ? "买" : "卖"}·${escT(LBL[k] || k)}</span>`;
+    const buy = (st.sg || []).map(k => pill(k, "buy")).join("");
+    const sell = (st.ssg || []).map(k => pill(k, "sell")).join("");
+    return (buy || '<span class="muted">今日无买入信号</span>') + " " +
+           (sell || '<span class="muted">今日无卖出信号</span>');
+  };
   const lb = s.lhb;
   const lbRec = rec => `<div style="border-top:1px solid var(--line);padding-top:8px;margin-top:8px">
       <div style="font-size:13px;line-height:1.5"><b>${esc(rec.d)}</b> · ${esc(rec.reason)}</div>
@@ -3472,7 +3585,8 @@ function renderDetail(){
     ${lvlHtml(s)}
     ${tplanHtml(s)}
     <div class="box"><h3>信号与战法</h3>
-      <div class="muted" style="margin-bottom:6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
+      <div class="muted" style="margin-bottom:6px">指标信号（日线自算，与分类榜信号买入/卖出双榜同口径）</div>${sigPillsHtml(s)}
+      <div class="muted" style="margin:8px 0 6px">形态命中（多 ${s.pat_bull} / 空 ${s.pat_bear}）</div>${pats}
       <div class="muted" style="margin:8px 0 6px">战法命中</div>${strats}</div>
     <div class="box"><h3>四论研判</h3>${thsHtml(s)}</div>
     ${structHtml(s)}
@@ -4206,7 +4320,7 @@ async function loadMainIndex(first){
     switchView("home");
   }
   $("#foot").innerHTML = `数据主体为当日收盘后静态快照；交易时段（09:15–11:30 / 13:00–15:00）列表与总览的价格/涨跌幅经页面直连腾讯 qt 行情约 1 秒轮询（源约3秒一跳）自动就地覆盖（失败退避、隐藏暂停、切回前台立即拉，不用手动刷新）、详情现价约 1 秒轮询（源约3秒一跳）直连、分时约 2 秒追加新点并入最新价（列表与详情同源同报价时间，页首状态行标注报价时间与刷新间隔；盘前标待开盘、午间标休市定版于 11:30、收盘后标定版于 15:00，非交易时段停轮询；覆盖只改价格字段，不重算评分）· 交易日 ${D.trade_date}<br>
-    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法六十五式/资金综合评分 + 情绪/外围/板块决策（板块与强势股均可点开看数据）/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；预生成覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板综合 Top 50 ∪ 专区成交额 Top 50，其余个股详情页打开时经腾讯 ifzq 实时现拉，全市场可用）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线；分时图下方同样可叠加 MACD/KDJ/RSI 副图，最多 4 个）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金等个股概念如实标不适用；筹码峰后以成交量分布模型估算提供，见指数筹码峰轮）/ 分类榜单独立页签（每类 Top 10，分组平铺选择）/ 盘中资金情绪精简版（指数/宽度/涨跌停/板块资金/封单榜 Top 10/成交额 Top 10）/ ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 10 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（六十五式白话卡 + 综合分构成公示）· 非主板（底部导航最后一栏，独立页签）：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析与同套榜单，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 1 秒轮询（源约3秒一跳）自动刷新（失败退避重试、回落上一批报价/快照，收盘后为收盘价）· ROUND7 新增：个股参考数据区（限售解禁含大额解禁风险提示/股东增减持/机构调研/盈利预测（标注机构预测非公司承诺）/融资融券/公司回购/股权质押/所属概念，均标来源、缺失标暂无数据，与基本面同区）+ 总览参考数据区（融资余额走势（交易所官方，沪深京合计）/连板梯队（首封/末封/炸板/封单额/换手/近N日涨停统计，涨停原因来自 zzshare 盘后归因、取不到标缺失）/到期分格（解禁与业绩预告披露按今日/明日/3天内/本周内分格）/概念板块榜（与行业口径并列不混）/机构调研热度/解禁日历/高质押榜/个股热度榜（东财人气榜）/金十宏观历史最近公布；券商金股无免费稳定源，未接入并如实标注；增减持为东财董监高口径（重要股东口径免费源未找到，页面已标注））· 侦察整合轮新增：个股股东户数/筹码集中度（详情页 + 户数骤降/骤增榜，集中度标签为本站按环比划分）/ 北向季度持股（官方季度口径，2024-08 起仅季度披露，详情页 + 增仓/新进榜，不用日频估算）/ 连板生态细口径（分层晋级率/昨日涨停红盘率/断板反馈/炸板率 5 日/空间板分位/梯队断层，与梯队同源同页）/ 行业轮动评分 + 风格温度计（总览，评分方法在板块内公示）/ 战法库扩至六十五式（每式白话卡，胜率为历史样本统计不代表未来）· 情绪页（独立页签）：短线情绪温度计（固定阈值打分：涨停档/连板档/炸板反向档，五阶段，页面明示「情绪状态描述，非择时信号」；赚钱效应细分含晋级率分档/昨涨停溢价/高位断板/昨炸板今表现，连板天梯）+ 中长期估值（股债性价比 ERP=100÷中证全指滚动PE−10年国债收益率，分位靠逐日积累、不足标积累中；宽基 PE/PB 全历史分位为乐咕月频口径）+ 简化恐贪（QVIX 近3年分位反向/融资买入占比/创新高占比，分位不足的维度只展示不计入合成）+ 题材计票与集中度 HHI（zzshare 板块归因，缺失降级行业计票）/ 龙虎榜净买额 / 两融余额 5 日变化；温度历史与条件收益回溯自上线日起逐日积累 · 实战判读轮新增：个股详情「交易计划（大阳线锚点）」卡（「单阳不破」口径：近60日最近一根涨幅≥7%+量比≥1.5 的大阳线定锚，三档参考位 = 开盘价/实体一半（开+收）/2/收盘价，止损 = 锚点日低点（跌破改近10日低点），止盈 = 近20日高点×1.02，盈亏比 <2 标不达标（参考 StockDecision 规范门槛）；无锚点如实显示暂无锚点）+「分时·盘口判读」卡（规则打分：分时五项 = 均价线时间占比/量价配合/高点回落/现价 vs 均价线/量能结构（早尾盘成交占比阈值借鉴 MIT 开源技能 a-stock-analysis），盘口四项 = 委比（五档自算，附加权委比）/买一卖一量比（单档 ≥1 万手标大单）/日内位置/量比换手；全市场覆盖：头部集随盘中快照约 1 分钟刷新，其余个股打开详情时经腾讯 ifzq 实时现拉现算（同一判读规则）、收盘后为终盘判读，腾讯五档快照口径非 Level-2）· 盘口轮新增：个股详情分时图右侧并排盘口面板（买卖五档随页面直连腾讯行情约 1 秒轮询（源约3秒一跳）更新、委比/委差五档自算、分笔成交最近 60 笔（列表可上下滑动）、主动买入/卖出金额与净额 = 腾讯分笔按方向 B/S 全日聚合（连续竞价口径、盘后定价不计，标注「分笔聚合估算」，分笔为约 3 秒聚合非逐笔）；分时线盘中约 2 秒经 ifzq 现拉整段刷新，非交易时段不轮询；十档已查免费源（腾讯/新浪/东财 push2 字段表/交易所官方快照）均只到五档，十档属付费 Level-2，未提供、不编造）· 同步轮（2026-12-10，对齐侧边栏工作台当日改动）：盘中并入总览（底部导航取消「盘中」栏，内容在总览下方）/ 个股筹码峰可开关（关则 K 线全宽）/ K 线近30·60·120 一键区间 / 分笔成交最近 60 笔可滑动 / 分时均价量纲防御（均价偏离现价超 15% 自动改用分钟价累计均值，不再压平价格线）/ 指数详情加日·周·月周期切换（真重绘）与近30·60·120 区间 · 指数筹码峰轮（2026-12-10）：指数详情 K 线右侧加筹码峰（周期栏可开关，关则 K 线全宽；按可见区间实时重算）——指数无换手/流通数据，以指数日线成交量占比代替换手率、与个股同一衰减模型估算获利比例/平均成本，页面明标「模型估算」，非真实筹码 · 布局对齐轮（2026-12-10）：底部导航改与血洗上证工作台同款 7 栏（总览/选股/ETF/消息/情绪/国家队/非主板），分类榜/策略库/龙虎榜/搜索并入「选股」内页签，新闻流独立「消息」栏，个股详情点股票进入、顶部返回；各栏长区块默认折叠、长列表先显前 10 条点「展开更多」，数据与功能不变 · 论坛栏（2026-12-10，与血洗上证工作台对应）：底部导航第 8 栏，41 人五组折叠（龙虎榜游资派/复利杯/淘股吧派/雪球技术派/抖音小红书派，冠军置顶带徽章），龙虎榜派带近 5 个交易日席位记录（看盘吧，盘后披露非盘中实时，席位对应真人是市场俗称非官方确认，买入/卖出总额该源未拆分标缺失；比赛持仓快照抓不到标缺失）· 同步轮（2026-12-10，对齐血洗上证工作台 6 项增量）：总览 16 指数诊断卡（5/20/60日/量比/MA250/120日位置/0-100规则评分/主流形态标签，国证2000 sz399303 经新浪/腾讯双源核实）+ 海外 15 指数（新浪全球行情现价、港美腾讯历史、欧亚 7 个逐日积累标缺失、时区标注）/ 行业状态分档·共振·规则建议 + 顶部市场方向条（主要指数评分均值，行业为同花顺口径非申万）/ 股债利差 ERP 轨道 MA20±2σ 进离场参考（样本不足标积累中）/ 情绪周期五阶段判定卡 / ETF 买卖点信号（成交额前60，主流指标状态+持续天数、双均线MA10/30持仓与收益，不做260组全组合）；建议均为规则模板，不进选股评分 · 整改轮2（2026-12-11）：诊断/列表/详情现价前端直连覆盖含午间/收盘定版（每60秒核对）、报价日期与评分日线日期分开标注、详情K线置顶（价格头+K线+筹码峰右侧，参考数据在下）且盘中补当日K、删右侧竖排刷新改顶部小按钮、按钮分级/分段设计与工作台同步 · 整改同步轮（2026-12-11，对齐血洗上证工作台）：报价约 1 秒轮询（源约3秒一跳）/分时约 2 秒自动轮询（失败退避、隐藏暂停、不用手动刷新）/ 国证2000（sz399303）实时+诊断 / 指数诊断 16 与海外 15 改常用 6 网格在外、其余折叠展开 / 顶部指数条·大盘区·诊断卡同源同值 / 海外 15 部分失败逐卡标注、已取到计数 / 总览合并缩短（板块与资金一折叠区、盘中默认折叠）、取消总览新闻（消息栏保留）· 仅供研究，不构成投资建议`;
+    生成于 ${D.generated_at} · 覆盖主板非 ST ${D.stats.ok} 只 · duowei-quant 引擎 v5（形态/技术/四论/战法六十五式/资金综合评分 + 情绪/外围/板块决策（板块与强势股均可点开看数据）/行业概览/江恩引擎/主力阶段/策略回放）· 另设 ETF 专栏（全量场内 ETF，不参与个股评分）· 首页另有资金/换手/形态/技术单项榜与龙虎榜净买 Top 10 · 详情页周期栏（分时/五日/日/周/月/年常驻，分钟 5/10/30/60 在弹出层；分时含均价线（当日累计成交额 ÷ 累计成交量）与成交量柱；五日为真实 5 分钟线拼接；预生成覆盖主板评分 Top 100 ∪ 成交额 Top 50、非主板综合 Top 50 ∪ 专区成交额 Top 50，其余个股详情页打开时经腾讯 ifzq 实时现拉，全市场可用）/ K 线可缩放/平移（滚轮/双指/按钮，复位回全程）/ 筹码峰贴 K 线右侧并排、按当前可见区间实时重算（切换周期/缩放/平移即重算；日线换手模型估算，非 Level-2 真筹码）/ 副图自选（最多 4 框，与主图共享十字线；分时图下方同样可叠加 MACD/KDJ/RSI 副图，最多 4 个）· ROUND5 新增：指数卡片可点开详情（K 线 + 江恩/缠论/道氏等理论模块，资金等个股概念如实标不适用；筹码峰后以成交量分布模型估算提供，见指数筹码峰轮）/ 分类榜单独立页签（每类 Top 10，分组平铺选择）/ 盘中资金情绪精简版（指数/宽度/涨跌停/板块资金/封单榜 Top 10/成交额 Top 10）/ ETF 全量可点详情（K 线/副图/关键价位/四论）+ 成交额/涨幅/跌幅/规模/溢价率五榜 Top 10 / 盘中新闻流新增金十快讯（与财联社电报并列，标来源）· 超越轮新增：首页指数诊断卡（10 指数，规则生成建议）/ 详情页交互式江恩工具（起点与单位可自设）/ 策略库页（六十五式白话卡 + 综合分构成公示）· 非主板（底部导航最后一栏，独立页签）：创业板/科创板/ST 共 ${D.expansion ? D.expansion.ok : 0} 只（与主板同套分析与同套榜单，单独成榜，不并入主板榜单；盘中快照/分时刷新/缠论精算与主板同等待遇；详情在 data/x/，索引 xindex.json）· ROUND6 新增：个股基本面区块（估值 = 腾讯行情 PE/PB/总市值/流通市值；财务 = 新浪财务摘要 ROE/营收/净利润/毛利率及同比，标报告期，缺失标暂无数据）/ 盘中广度改全市场（沪深京）口径、全站统计逐项标注口径（全市场 / 主板 / 本站覆盖）/ 模型模块逐项口径标签（波浪 = 启发式划分、筹码 = 日线换手衰减模型估算、主力阶段 = 量价规则推断、战法胜率 = 历史样本统计不代表未来表现）/ 盘中快照六路错峰约 1 分钟更新 + 生成时间与过期提示 / 总览指数卡与个股详情现价页面直连腾讯行情约 1 秒轮询（源约3秒一跳）自动刷新（失败退避重试、回落上一批报价/快照，收盘后为收盘价）· ROUND7 新增：个股参考数据区（限售解禁含大额解禁风险提示/股东增减持/机构调研/盈利预测（标注机构预测非公司承诺）/融资融券/公司回购/股权质押/所属概念，均标来源、缺失标暂无数据，与基本面同区）+ 总览参考数据区（融资余额走势（交易所官方，沪深京合计）/连板梯队（首封/末封/炸板/封单额/换手/近N日涨停统计，涨停原因来自 zzshare 盘后归因、取不到标缺失）/到期分格（解禁与业绩预告披露按今日/明日/3天内/本周内分格）/概念板块榜（与行业口径并列不混）/机构调研热度/解禁日历/高质押榜/个股热度榜（东财人气榜）/金十宏观历史最近公布；券商金股无免费稳定源，未接入并如实标注；增减持为东财董监高口径（重要股东口径免费源未找到，页面已标注））· 侦察整合轮新增：个股股东户数/筹码集中度（详情页 + 户数骤降/骤增榜，集中度标签为本站按环比划分）/ 北向季度持股（官方季度口径，2024-08 起仅季度披露，详情页 + 增仓/新进榜，不用日频估算）/ 连板生态细口径（分层晋级率/昨日涨停红盘率/断板反馈/炸板率 5 日/空间板分位/梯队断层，与梯队同源同页）/ 行业轮动评分 + 风格温度计（总览，评分方法在板块内公示）/ 战法库扩至六十五式（每式白话卡，胜率为历史样本统计不代表未来）· 情绪页（独立页签）：短线情绪温度计（固定阈值打分：涨停档/连板档/炸板反向档，五阶段，页面明示「情绪状态描述，非择时信号」；赚钱效应细分含晋级率分档/昨涨停溢价/高位断板/昨炸板今表现，连板天梯）+ 中长期估值（股债性价比 ERP=100÷中证全指滚动PE−10年国债收益率，分位靠逐日积累、不足标积累中；宽基 PE/PB 全历史分位为乐咕月频口径）+ 简化恐贪（QVIX 近3年分位反向/融资买入占比/创新高占比，分位不足的维度只展示不计入合成）+ 题材计票与集中度 HHI（zzshare 板块归因，缺失降级行业计票）/ 龙虎榜净买额 / 两融余额 5 日变化；温度历史与条件收益回溯自上线日起逐日积累 · 实战判读轮新增：个股详情「交易计划（大阳线锚点）」卡（「单阳不破」口径：近60日最近一根涨幅≥7%+量比≥1.5 的大阳线定锚，三档参考位 = 开盘价/实体一半（开+收）/2/收盘价，止损 = 锚点日低点（跌破改近10日低点），止盈 = 近20日高点×1.02，盈亏比 <2 标不达标（参考 StockDecision 规范门槛）；无锚点如实显示暂无锚点）+「分时·盘口判读」卡（规则打分：分时五项 = 均价线时间占比/量价配合/高点回落/现价 vs 均价线/量能结构（早尾盘成交占比阈值借鉴 MIT 开源技能 a-stock-analysis），盘口四项 = 委比（五档自算，附加权委比）/买一卖一量比（单档 ≥1 万手标大单）/日内位置/量比换手；全市场覆盖：头部集随盘中快照约 1 分钟刷新，其余个股打开详情时经腾讯 ifzq 实时现拉现算（同一判读规则）、收盘后为终盘判读，腾讯五档快照口径非 Level-2）· 盘口轮新增：个股详情分时图右侧并排盘口面板（买卖五档随页面直连腾讯行情约 1 秒轮询（源约3秒一跳）更新、委比/委差五档自算、分笔成交最近 60 笔（列表可上下滑动）、主动买入/卖出金额与净额 = 腾讯分笔按方向 B/S 全日聚合（连续竞价口径、盘后定价不计，标注「分笔聚合估算」，分笔为约 3 秒聚合非逐笔）；分时线盘中约 2 秒经 ifzq 现拉整段刷新，非交易时段不轮询；十档已查免费源（腾讯/新浪/东财 push2 字段表/交易所官方快照）均只到五档，十档属付费 Level-2，未提供、不编造）· 同步轮（2026-12-10，对齐侧边栏工作台当日改动）：盘中并入总览（底部导航取消「盘中」栏，内容在总览下方）/ 个股筹码峰可开关（关则 K 线全宽）/ K 线近30·60·120 一键区间 / 分笔成交最近 60 笔可滑动 / 分时均价量纲防御（均价偏离现价超 15% 自动改用分钟价累计均值，不再压平价格线）/ 指数详情加日·周·月周期切换（真重绘）与近30·60·120 区间 · 指数筹码峰轮（2026-12-10）：指数详情 K 线右侧加筹码峰（周期栏可开关，关则 K 线全宽；按可见区间实时重算）——指数无换手/流通数据，以指数日线成交量占比代替换手率、与个股同一衰减模型估算获利比例/平均成本，页面明标「模型估算」，非真实筹码 · 布局对齐轮（2026-12-10）：底部导航改与血洗上证工作台同款 7 栏（总览/选股/ETF/消息/情绪/国家队/非主板），分类榜/策略库/龙虎榜/搜索并入「选股」内页签，新闻流独立「消息」栏，个股详情点股票进入、顶部返回；各栏长区块默认折叠、长列表先显前 10 条点「展开更多」，数据与功能不变 · 论坛栏（2026-12-10，与血洗上证工作台对应）：底部导航第 8 栏，41 人五组折叠（龙虎榜游资派/复利杯/淘股吧派/雪球技术派/抖音小红书派，冠军置顶带徽章），龙虎榜派带近 5 个交易日席位记录（看盘吧，盘后披露非盘中实时，席位对应真人是市场俗称非官方确认，买入/卖出总额该源未拆分标缺失；比赛持仓快照抓不到标缺失）· 同步轮（2026-12-10，对齐血洗上证工作台 6 项增量）：总览 16 指数诊断卡（5/20/60日/量比/MA250/120日位置/0-100规则评分/主流形态标签，国证2000 sz399303 经新浪/腾讯双源核实）+ 海外 15 指数（新浪全球行情现价、港美腾讯历史、欧亚 7 个逐日积累标缺失、时区标注）/ 行业状态分档·共振·规则建议 + 顶部市场方向条（主要指数评分均值，行业为同花顺口径非申万）/ 股债利差 ERP 轨道 MA20±2σ 进离场参考（样本不足标积累中）/ 情绪周期五阶段判定卡 / ETF 买卖点信号（成交额前60，主流指标状态+持续天数、双均线MA10/30持仓与收益，不做260组全组合）；建议均为规则模板，不进选股评分 · 整改轮2（2026-12-11）：诊断/列表/详情现价前端直连覆盖含午间/收盘定版（每60秒核对）、报价日期与评分日线日期分开标注、详情K线置顶（价格头+K线+筹码峰右侧，参考数据在下）且盘中补当日K、删右侧竖排刷新改顶部小按钮、按钮分级/分段设计与工作台同步 · 整改同步轮（2026-12-11，对齐血洗上证工作台）：报价约 1 秒轮询（源约3秒一跳）/分时约 2 秒自动轮询（失败退避、隐藏暂停、不用手动刷新）/ 国证2000（sz399303）实时+诊断 / 指数诊断 16 与海外 15 改常用 6 网格在外、其余折叠展开 / 顶部指数条·大盘区·诊断卡同源同值 / 海外 15 部分失败逐卡标注、已取到计数 / 总览合并缩短（板块与资金一折叠区、盘中默认折叠）、取消总览新闻（消息栏保留）· 同步轮（2026-12-11）：龙虎榜三件套（近10日每日榜单汇总+最新日资金异动净买/净卖/成交/换手/连榜Top10、席位近5/10/20日净额与活跃及净买入后5/10/20日胜率（东财官方前向涨幅、样本<3标缺失）、最新榜单个股席位累计）/ 行业全量发布可搜索排序（同花顺口径）/ 指标信号买入·卖出双榜（六买六卖同口径镜像，详情页同步标注）/ ETF专栏补齐LOF（新浪全量清单+成交/涨幅/溢价榜，溢价无IOPV用腾讯官方字段）· 仅供研究，不构成投资建议`;
 }
 
 /* ---------- 全站一键刷新（侧边悬浮按钮）：重拉最新已发布数据 ----------

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""晚间龙虎榜整版刷新：只更新 <out>/lhb.json（配合 lhb-evening 工作流的
+"""晚间龙虎榜整版刷新（含三件套 suite：每日/异动、席位统计、个股累计）：只更新 <out>/lhb.json（配合 lhb-evening 工作流的
 合并部署：下载最近发布的整站为基底、只换 lhb.json、校验后重新部署）。
 
 幂等规则（用户定）：抓"最新可得交易日"的完整榜单，与现有 lhb.json 比——
@@ -47,9 +47,9 @@ def main() -> None:
     args = ap.parse_args()
     path = os.path.join(args.out, "lhb.json")
 
-    from app.lhb import fetch_market_board
+    from app.lhb import fetch_lhb_suite
 
-    board = fetch_market_board(_load_codes())
+    board = fetch_lhb_suite(_load_codes())
     if not board.get("source_ok") or not board.get("date") \
             or not board.get("stocks"):
         print(f"[warn] 本班未拿到有效榜单（{board.get('note') or '空榜'}），"
@@ -62,9 +62,11 @@ def main() -> None:
             with open(path, encoding="utf-8") as f:
                 old = json.load(f) or {}
             if old.get("source_ok") and old.get("date"):
+                # 旧版无三件套 suite 时同日期也覆盖升级（2026-12-11）
                 if board["date"] < old["date"] or (
                         board["date"] == old["date"]
-                        and board["count"] <= int(old.get("count") or 0)):
+                        and board["count"] <= int(old.get("count") or 0)
+                        and old.get("suite")):
                     print(f"[info] 现有榜单 {old['date']}（{old.get('count')} 只）"
                           f"不旧于本班 {board['date']}（{board['count']} 只），"
                           f"保持不动", flush=True)
