@@ -132,10 +132,13 @@ def _window_rows(days: int = 14) -> list[dict]:
     """近 days 个自然日全市场龙虎榜记录原始行（分页拉全）。"""
     today = date.today()
     start = today - timedelta(days=days)  # 14 自然日必含 ≥5 个交易日（长假除外）
+    # 多字段稳定排序：只按日期排序东财分页会重复/漏行（2026-12-12
+    # 工作台实测 1104 行仅 852 唯一），加代码+原因后全唯一。
     return _dc_all("RPT_DAILYBILLBOARD_DETAILSNEW",
                    f"(TRADE_DATE>='{start.isoformat()}')"
                    f"(TRADE_DATE<='{today.isoformat()}')",
-                   sort_columns="TRADE_DATE")
+                   sort_columns="TRADE_DATE,SECURITY_CODE,EXPLANATION",
+                   sort_types="-1,1,1")
 
 
 def _rec_from_row(r: dict) -> dict:
@@ -294,12 +297,13 @@ _PSEUDO_SEATS = {"自然人", "中小投资者", "机构投资者", "法人", "�
 _STOCK_PREFIX = ("60", "68", "00", "30", "43", "83", "87", "88", "92")
 
 
-def _dc_all(report: str, filter_str: str, sort_columns: str = "") -> list[dict]:
+def _dc_all(report: str, filter_str: str, sort_columns: str = "",
+            sort_types: str = "-1") -> list[dict]:
     """分页拉全（pageSize 上限 500，实测更大值被截断）。先取第 1 页得
     总页数，其余页 6 线程并行（串行每页约 4s、席位双榜近 80 页太慢；
     并行度克制避免触发东财风控），结果按页序拼接。"""
     first = _dc(report, filter_str, page_size=500,
-                sort_columns=sort_columns, page=1)
+                sort_columns=sort_columns, sort_types=sort_types, page=1)
     rows = list(first.get("data") or [])
     pages = int(first.get("pages") or 1)
     if pages <= 1 or not rows:
@@ -309,7 +313,7 @@ def _dc_all(report: str, filter_str: str, sort_columns: str = "") -> list[dict]:
     def _page(pg):
         time.sleep(0.05 * (pg % 6))
         res = _dc(report, filter_str, page_size=500,
-                  sort_columns=sort_columns, page=pg)
+                  sort_columns=sort_columns, sort_types=sort_types, page=pg)
         return res.get("data") or []
 
     with ThreadPoolExecutor(max_workers=6) as ex:
@@ -374,8 +378,12 @@ def fetch_lhb_suite(mainboard: set[str] | None = None,
     sell_rows: list[dict] = []
     try:
         flt = f"(TRADE_DATE>='{dates[-1]}')(TRADE_DATE<='{latest}')"
-        buy_rows = _dc_all("RPT_BILLBOARD_DAILYDETAILSBUY", flt, "TRADE_DATE")
-        sell_rows = _dc_all("RPT_BILLBOARD_DAILYDETAILSSELL", flt, "TRADE_DATE")
+        _seat_sort = ("TRADE_DATE,SECURITY_CODE,OPERATEDEPT_CODE,"
+                      "EXPLANATION,NET,BUY,SELL")
+        buy_rows = _dc_all("RPT_BILLBOARD_DAILYDETAILSBUY", flt,
+                           _seat_sort, "-1,1,1,1,-1,-1,-1")
+        sell_rows = _dc_all("RPT_BILLBOARD_DAILYDETAILSSELL", flt,
+                            _seat_sort, "-1,1,1,1,-1,-1,-1")
     except Exception as e:  # noqa: BLE001
         seat_err = f"席位明细拉取失败：{str(e)[:100]}"
     if buy_rows or sell_rows:
@@ -608,8 +616,179 @@ def fetch_lhb_suite(mainboard: set[str] | None = None,
                 "net_wan": round(sum(a["net_wan"] for a in agg), 1)}
         e["cum"] = cum
 
+    # —— 借鉴六条（2026-12-12，与血洗上证工作台同步）：每日总览 /
+    #    近3日聚合 / 信号回测 / 数据诊断。机构/股通拆分取选定记录
+    #    （同股同日 |净额| 最大一条）同一原因的前五席位明细，买卖
+    #    双榜镜像去重；回测次日=D1、5日=D5，东财无 D3 字段，3日
+    #    如实标缺失不编，样本 <20 胜率标缺失。 ——
+    split_by_event: dict[tuple, dict] = {}
+    _seen_seat: set[tuple] = set()
+    for r in buy_rows + sell_rows:
+        d = str(r.get("TRADE_DATE", ""))[:10]
+        code = str(r.get("SECURITY_CODE", "")).zfill(6)
+        rec = dedup.get((d, code))
+        if rec is None or str(r.get("EXPLANATION", "")) != str(
+                rec.get("EXPLANATION", "")):
+            continue
+        name = str(r.get("OPERATEDEPT_NAME", "")).strip()
+        key = (d, code, str(r.get("OPERATEDEPT_CODE", "") or name),
+               r.get("BUY"), r.get("SELL"), str(r.get("EXPLANATION", "")))
+        if key in _seen_seat:
+            continue
+        _seen_seat.add(key)
+        sp = split_by_event.setdefault((d, code),
+                                       {"inst_wan": 0.0, "hk_wan": 0.0,
+                                        "hk_label": "股通"})
+        if "机构" in name:
+            sp["inst_wan"] += _wan(r.get("NET")) or 0
+        elif "股通" in name:
+            sp["hk_wan"] += _wan(r.get("NET")) or 0
+            sp["hk_label"] = ("深股通" if "深股通" in name else
+                              "沪股通" if "沪股通" in name else "股通")
+
+    def _stock_row(d: str, code: str, r: dict) -> dict:
+        sp = split_by_event.get((d, code)) or {}
+        return {"c": code, "n": str(r.get("SECURITY_NAME_ABBR", "")),
+                "chg": (round(float(r["CHANGE_RATE"]), 2)
+                        if r.get("CHANGE_RATE") is not None else None),
+                "mb": (code in mainboard) if mainboard is not None else None,
+                "net_wan": _wan(r.get("BILLBOARD_NET_AMT")),
+                "inst_wan": round(sp.get("inst_wan", 0.0), 1),
+                "hk_wan": round(sp.get("hk_wan", 0.0), 1),
+                "hk_label": sp.get("hk_label", "股通")}
+
+    latest_rows = [_stock_row(d, c, r) for (d, c), r in dedup.items()
+                   if d == latest and c.startswith(_STOCK_PREFIX)]
+    overview = None
+    if latest_rows:
+        red = sum(1 for x in latest_rows if (x["chg"] or 0) > 0)
+        green = sum(1 for x in latest_rows if (x["chg"] or 0) < 0)
+        overview = {
+            "date": latest, "count": len(latest_rows),
+            "net_buy_count": sum(1 for x in latest_rows
+                                 if (x["net_wan"] or 0) > 0),
+            "net_yi": round(sum(x["net_wan"] or 0
+                                for x in latest_rows) / 10000, 2),
+            "inst_yi": round(sum(x["inst_wan"]
+                                 for x in latest_rows) / 10000, 2),
+            "hk_yi": round(sum(x["hk_wan"]
+                               for x in latest_rows) / 10000, 2),
+            "red": red, "green": green,
+            "flat": len(latest_rows) - red - green,
+            "max_in": max(latest_rows, key=lambda x: x["net_wan"] or 0),
+            "max_out": min(latest_rows, key=lambda x: x["net_wan"] or 0),
+        }
+
+    agg_dates = dates[:3]
+    agg_map: dict[str, dict] = {}
+    for (d, code), r in dedup.items():
+        if d not in agg_dates or not code.startswith(_STOCK_PREFIX):
+            continue
+        a = agg_map.setdefault(code, {
+            "c": code, "n": str(r.get("SECURITY_NAME_ABBR", "")),
+            "mb": (code in mainboard) if mainboard is not None else None,
+            "dates": set(), "net_wan": 0.0, "inst_wan": 0.0,
+            "hk_wan": 0.0, "hk_label": "股通",
+            "last_chg": None, "last_date": ""})
+        a["dates"].add(d)
+        a["net_wan"] += _wan(r.get("BILLBOARD_NET_AMT")) or 0
+        sp = split_by_event.get((d, code)) or {}
+        a["inst_wan"] += sp.get("inst_wan", 0.0)
+        a["hk_wan"] += sp.get("hk_wan", 0.0)
+        if sp.get("hk_wan"):
+            a["hk_label"] = sp.get("hk_label", "股通")
+        if d >= a["last_date"]:
+            a["last_date"] = d
+            a["n"] = str(r.get("SECURITY_NAME_ABBR", "")) or a["n"]
+            a["last_chg"] = (round(float(r["CHANGE_RATE"]), 2)
+                             if r.get("CHANGE_RATE") is not None else None)
+    agg3 = sorted(
+        ({"c": a["c"], "n": a["n"], "mb": a["mb"],
+          "times": len(a["dates"]),
+          "dates": sorted(a["dates"], reverse=True),
+          "net_wan": round(a["net_wan"], 1),
+          "inst_wan": round(a["inst_wan"], 1),
+          "hk_wan": round(a["hk_wan"], 1),
+          "hk_label": a["hk_label"],
+          "last_chg": a["last_chg"], "last_date": a["last_date"]}
+         for a in agg_map.values()),
+        key=lambda x: -(x["net_wan"] or 0))
+
+    listed_on: dict[str, set] = {}
+    for (d, code) in dedup:
+        listed_on.setdefault(code, set()).add(d)
+    sig_events = []
+    for (d, code), r in dedup.items():
+        if d not in win[20] or not code.startswith(_STOCK_PREFIX):
+            continue
+        sp = split_by_event.get((d, code)) or {}
+        streak = 0
+        idx = dates.index(d) if d in dates else -1
+        if idx >= 0:
+            for j in range(idx, len(dates)):
+                if dates[j] in listed_on.get(code, set()):
+                    streak += 1
+                else:
+                    break
+        sig_events.append({
+            "net": _fnum(r.get("BILLBOARD_NET_AMT")) or 0,
+            "amount": _fnum(r.get("ACCUM_AMOUNT")) or 0,
+            "inst": sp.get("inst_wan", 0.0),
+            "hk": sp.get("hk_wan", 0.0),
+            "streak": streak,
+            "d1": _fnum(r.get("D1_CLOSE_ADJCHRATE")),
+            "d5": _fnum(r.get("D5_CLOSE_ADJCHRATE")),
+        })
+
+    def _signal(key: str, label: str, hit) -> dict:
+        rows_ = [e for e in sig_events if hit(e)]
+
+        def stat(field: str) -> dict:
+            vals = [e[field] for e in rows_ if e[field] is not None]
+            if len(vals) < 20:
+                return {"sample": len(vals), "win": None, "avg": None}
+            return {"sample": len(vals),
+                    "win": round(100 * sum(1 for v in vals if v > 0)
+                                 / len(vals), 1),
+                    "avg": round(sum(vals) / len(vals), 2)}
+
+        s1, s5 = stat("d1"), stat("d5")
+        return {"key": key, "label": label, "events": len(rows_),
+                "sample1": s1["sample"], "win1": s1["win"],
+                "avg1": s1["avg"], "sample5": s5["sample"],
+                "win5": s5["win"], "avg5": s5["avg"]}
+
+    signals = [
+        _signal("netBuy", "龙虎净买", lambda e: e["net"] > 0),
+        _signal("netSell", "龙虎净卖", lambda e: e["net"] < 0),
+        _signal("instBuy", "机构净买", lambda e: e["inst"] > 0),
+        _signal("hkBuy", "股通净买", lambda e: e["hk"] > 0),
+        _signal("bothBuy", "机构+龙虎双净买",
+                lambda e: e["inst"] > 0 and e["net"] > 0),
+        _signal("streak2", "连续上榜≥2日", lambda e: e["streak"] >= 2),
+        _signal("ratio10", "净买占成交≥10%",
+                lambda e: e["amount"] > 0 and e["net"] / e["amount"] >= 0.1),
+    ]
+    diag = {
+        "source": "东财 datacenter",
+        "date": latest,
+        "seat_buy_rows": len(buy_rows),
+        "seat_sell_rows": len(sell_rows),
+        "seat_error": seat_err or None,
+        "auto_refresh": "交易日傍晚晚间刷新（约18:00/18:45）",
+        "stale": False,
+    }
+
     board["suite"] = {
         "daily": daily, "anomalies": anomalies, "seats": top,
+        "overview": overview, "agg3": agg3, "agg_dates": agg_dates,
+        "signals": signals,
+        "signal_from": sorted(win[20])[0] if win[20] else None,
+        "signal_to": latest, "signal_days": len(win[20]),
+        "signal_note": ("近20交易日 · 胜率=信号后涨跌为正占比 · "
+                        "样本<20标缺失 · 东财无3日字段，3日缺失，"
+                        "5日为D5口径"),
+        "diag": diag,
         "seat_total": len(seat_rows_out),
         "dates": {"latest": latest,
                   "w5": sorted(win[5]), "w10": sorted(win[10]),

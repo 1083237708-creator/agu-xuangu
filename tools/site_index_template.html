@@ -1433,6 +1433,7 @@ function lhbRecordHtml(rec){
   return `<div style="border-top:1px solid var(--line);padding-top:8px;margin-top:8px">
     <div style="font-size:13px;line-height:1.5">${escT(rec.reason)}</div>
     <div class="kv"><span class="k">龙虎榜净买额</span><span class="val ${cls(rec.net_wan)}" style="font-weight:700">${wanTxt(rec.net_wan)}</span></div>
+    <div class="kv"><span class="k">占成交</span><span class="val ${cls(rec.deal_wan ? rec.net_wan / rec.deal_wan : null)}" style="font-weight:700">${rec.deal_wan ? (rec.net_wan / rec.deal_wan * 100 > 0 ? "+" : "") + fmt(rec.net_wan / rec.deal_wan * 100, 1) + "%" : "缺失"}</span></div>
     <div class="kv"><span class="k">成交额 / 买入 / 卖出</span><span class="val">${wanTxt(rec.deal_wan)} / ${wanTxt(rec.buy_wan)} / ${wanTxt(rec.sell_wan)}</span></div>
     ${inst}${seats}</div>`;
 }
@@ -1500,6 +1501,180 @@ function lhbCumHtml(x){
     <div class="muted" style="margin-bottom:2px;font-weight:700">个股席位累计（近 20 日上榜 ${x.cum.days20} 天）</div>
     ${line("w5", "5日")}${line("w10", "10日")}${line("w20", "20日")}</div>`;
 }
+/* 龙虎榜借鉴六条（2026-12-12，与血洗上证工作台同步）：每日总览四卡
+   +红绿条 / 红绿盘·净额阈值·机构股通单筛选 / 近3日聚合 / 信号回测 /
+   星标关注+多股对比（本机 localStorage）/ 数据诊断。数据来自
+   lhb.json suite 新字段，旧构建无字段时如实标缺失。 */
+let lhbColor = "all", lhbThr = 0, lhbKind = "all", lhbCompareNote = "";
+let lhbStars = [], lhbCompare = [];
+try { lhbStars = JSON.parse(localStorage.getItem("lhb-stars-v1") || "[]"); } catch (e) { lhbStars = []; }
+try { lhbCompare = JSON.parse(localStorage.getItem("lhb-compare-v1") || "[]"); } catch (e) { lhbCompare = []; }
+if (!Array.isArray(lhbStars)) lhbStars = [];
+if (!Array.isArray(lhbCompare)) lhbCompare = [];
+function lhbSaveLocal(){
+  try {
+    localStorage.setItem("lhb-stars-v1", JSON.stringify(lhbStars));
+    localStorage.setItem("lhb-compare-v1", JSON.stringify(lhbCompare));
+  } catch (e) { /* 本机存储不可用时仅本次会话有效 */ }
+}
+function lhbToggleStar(code, name){
+  if (lhbStars.some(s => s.code === code)) lhbStars = lhbStars.filter(s => s.code !== code);
+  else lhbStars.push({code, name});
+  lhbSaveLocal(); renderLhb();
+}
+function lhbToggleCompare(code){
+  if (lhbCompare.includes(code)) lhbCompare = lhbCompare.filter(c => c !== code);
+  else if (lhbCompare.length >= 4) { lhbCompareNote = "对比最多选 4 只，先取消一只再选"; renderLhb(); return; }
+  else lhbCompare.push(code);
+  lhbSaveLocal(); renderLhb();
+}
+function lhbStarBtns(code, name){
+  const starred = lhbStars.some(s => s.code === code);
+  const picked = lhbCompare.includes(code);
+  const btn = (label, on, fn) => `<a href="javascript:void(0)" onclick="event.stopPropagation();${fn}" style="font-size:12px;border:1px solid ${on ? "var(--gold)" : "var(--line)"};color:${on ? "var(--gold)" : "var(--sub)"};border-radius:999px;padding:2px 9px;text-decoration:none">${label}</a>`;
+  return `<span style="display:inline-flex;gap:5px">${btn(starred ? "★" : "☆", starred, `lhbToggleStar('${code}','${escT(name)}')`)}${btn(picked ? "已选" : "对比", picked, `lhbToggleCompare('${code}')`)}</span>`;
+}
+function lhbBestRec(x){
+  const recs = x.records || [];
+  if (!recs.length) return null;
+  return recs.reduce((a, b) => Math.abs(b.net_wan || 0) > Math.abs(a.net_wan || 0) ? b : a);
+}
+function lhbOverviewHtml(){
+  const su = (LHB && LHB.suite) || {};
+  const ov = su.overview;
+  if (!ov) return `<h2 class="sec">每日总览</h2><div class="box"><div class="muted">总览数据缺失（旧构建 lhb.json 无 overview，晚间刷新后补齐）。</div></div>`;
+  const total = Math.max(1, ov.count || 0);
+  const bar = `<div style="display:flex;height:8px;border-radius:999px;overflow:hidden;margin:2px 0 8px" role="img" aria-label="红盘 ${ov.red} 家，绿盘 ${ov.green} 家，平盘 ${ov.flat} 家">
+    <span style="width:${ov.red / total * 100}%;background:var(--up)"></span>
+    <span style="width:${ov.flat / total * 100}%;background:var(--sub)"></span>
+    <span style="width:${ov.green / total * 100}%;background:var(--down)"></span></div>`;
+  const card = (label, main, sub) => `<div class="cell"><div class="muted">${label}</div><div style="font-size:17px;font-weight:700;line-height:1.35">${main}</div><div class="muted">${sub}</div></div>`;
+  const yi = v => `<span class="${cls(v)}">${v > 0 ? "+" : ""}${fmt(v)}亿</span>`;
+  const extreme = x => x ? `${escT(x.n)} <span class="${cls(x.net_wan)}">${x.net_wan > 0 ? "+" : ""}${wanTxt(x.net_wan)}</span>` : "缺失";
+  return `<h2 class="sec">每日总览 · ${escT(ov.date || LHB.date || "")}</h2>${bar}
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:10px">
+    ${card("上榜家数", ov.count, `净买 ${ov.net_buy_count} · 净卖 ${ov.count - ov.net_buy_count}`)}
+    ${card("龙虎净流入合计", yi(ov.net_yi), `机构 ${yi(ov.inst_yi)} · 股通 ${yi(ov.hk_yi)}`)}
+    ${card("红盘 / 绿盘", `<span class="up">${ov.red}</span> <span class="muted">/</span> <span class="down">${ov.green}</span>`, `平盘 ${ov.flat} 家`)}
+    ${card("最大净流入 / 流出", `<span style="font-size:14px">${extreme(ov.max_in)}</span>`, `<span style="font-size:14px">${extreme(ov.max_out)}</span>`)}
+  </div>`;
+}
+function lhbAggHtml(){
+  const su = (LHB && LHB.suite) || {};
+  const rows = su.agg3 || [];
+  if (!rows.length) return `<h2 class="sec">近3日聚合</h2><div class="box"><div class="muted">近3日聚合缺失（旧构建 lhb.json 无 agg3，晚间刷新后补齐）。</div></div>`;
+  const dates = su.agg_dates || [];
+  const shown = rows.slice(0, 30);
+  return `<h2 class="sec">近3日聚合 · ${dates.length ? escT(dates[dates.length - 1]) + " 至 " + escT(dates[0]) : ""}</h2>
+  <p class="muted" style="margin:0 2px 6px">共 ${rows.length} 只，按3日累计净额排行，显示前 ${shown.length} 只。</p>` +
+    shown.map((x, i) => {
+      const e = byPlain[x.c];
+      return `<div class="card">
+        <div class="rank">${i + 1}</div>
+        <div class="grow" ${e ? `onclick="openDetail('${e.s}')"` : ""}><div class="nm">${escT(x.n)}${x.mb === false ? '<span class="tag">非主板</span>' : ""}</div>
+        <div class="cd">${x.c} · 上榜 ${x.times} 次 · ${(x.dates || []).map(d => escT(d.slice(5))).join(" · ")} · 最近 <span class="${cls(x.last_chg)}">${sgn(x.last_chg)}</span><br>
+        3日累计 · 机构 <span class="${cls(x.inst_wan)}">${x.inst_wan > 0 ? "+" : ""}${wanTxt(x.inst_wan)}</span> · ${escT(x.hk_label || "股通")} <span class="${cls(x.hk_wan)}">${x.hk_wan > 0 ? "+" : ""}${wanTxt(x.hk_wan)}</span></div></div>
+        <div class="price"><div class="p ${cls(x.net_wan)}" style="font-size:15px">${x.net_wan > 0 ? "+" : ""}${wanTxt(x.net_wan)}</div>
+        <div style="margin-top:4px">${lhbStarBtns(x.c, x.n)}</div></div></div>`;
+    }).join("");
+}
+function lhbSignalsHtml(){
+  const su = (LHB && LHB.suite) || {};
+  const rows = su.signals || [];
+  if (!rows.length) return `<h2 class="sec">信号回测</h2><div class="box"><div class="muted">信号回测缺失（旧构建 lhb.json 无 signals，晚间刷新后补齐）。</div></div>`;
+  const stat = (label, win, avg, sample) => win == null
+    ? `${label} 样本不足（样本 ${sample}）`
+    : `${label} 胜率 <b>${fmt(win, 1)}%</b> · 均 <span class="${cls(avg)}">${avg > 0 ? "+" : ""}${fmt(avg)}%</span> · 样本 ${sample}`;
+  return `<h2 class="sec">信号回测 · 近${su.signal_days || 20}交易日</h2>
+  <p class="muted" style="margin:0 2px 6px">${escT(su.signal_from || "—")} 至 ${escT(su.signal_to || "—")}</p>` +
+    rows.map(s => `<div class="box" style="padding:10px 12px">
+      <div style="display:flex;justify-content:space-between;gap:8px"><b>${escT(s.label)}</b><span class="muted">命中 ${s.events} 次</span></div>
+      <div class="muted" style="margin-top:3px;line-height:1.7">${stat("次日", s.win1, s.avg1, s.sample1)}<br>3日 缺失（源无此字段） · ${stat("5日", s.win5, s.avg5, s.sample5)}</div>
+    </div>`).join("") +
+    `<p class="muted" style="margin:6px 2px;line-height:1.6">${escT(su.signal_note || "")} · 历史统计，不构成买卖建议</p>`;
+}
+function lhbWatchHtml(){
+  const su = (LHB && LHB.suite) || {};
+  const aggBy = {};
+  (su.agg3 || []).forEach(x => { aggBy[x.c] = x; });
+  const stockBy = {};
+  (LHB.stocks || []).forEach(x => { stockBy[x.c] = x; });
+  const metric = (label, val, c) => `<div style="min-width:0"><div class="muted">${label}</div><div class="${c || ""}" style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${val}</div></div>`;
+  const compareCard = code => {
+    const x = stockBy[code], agg = aggBy[code];
+    const rec = x ? lhbBestRec(x) : null;
+    const name = (x && x.n) || (agg && agg.n) || (lhbStars.find(s => s.code === code) || {}).name || code;
+    const ratio = rec && rec.deal_wan ? rec.net_wan / rec.deal_wan * 100 : null;
+    const instWan = rec && rec.institution ? rec.institution.net_wan : (agg ? agg.inst_wan : null);
+    return `<div class="box" style="padding:10px 12px">
+      <div style="display:flex;align-items:center;gap:8px"><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escT(name)} <span class="muted">${code}</span></b>
+      <span class="muted">${x ? "今日上榜" : agg ? "近3日上榜" : "近3日未上榜"}</span>${lhbStarBtns(code, name)}</div>
+      ${(x || agg) ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:7px">
+        ${metric(rec ? "龙虎净额" : "3日累计净额", (rec ? rec.net_wan : agg.net_wan) > 0 ? "+" + wanTxt(rec ? rec.net_wan : agg.net_wan) : wanTxt(rec ? rec.net_wan : agg.net_wan), cls(rec ? rec.net_wan : agg.net_wan))}
+        ${metric(rec ? "机构净额·今日" : "机构净额·3日累计", instWan == null ? "缺失" : (instWan > 0 ? "+" : "") + wanTxt(instWan), cls(instWan))}
+        ${metric((agg ? agg.hk_label : "股通") + "净额·3日累计", agg ? (agg.hk_wan > 0 ? "+" : "") + wanTxt(agg.hk_wan) : "缺失", agg ? cls(agg.hk_wan) : "")}
+        ${metric("占成交", ratio == null ? "缺失" : (ratio > 0 ? "+" : "") + fmt(ratio, 1) + "%", cls(ratio))}
+        ${metric(x ? "今日涨跌" : "最近涨跌", sgn(x ? x.chg : agg.last_chg), cls(x ? x.chg : agg.last_chg))}
+        ${metric("近3日", agg ? agg.times + " 次 · " + (agg.net_wan > 0 ? "+" : "") + wanTxt(agg.net_wan) : "缺失", agg ? cls(agg.net_wan) : "")}
+      </div>` : `<div class="muted" style="margin-top:5px">近3日未上榜，龙虎数据缺失</div>`}
+    </div>`;
+  };
+  let html = `<h2 class="sec">多股对比 · 已选 ${lhbCompare.length} / 4</h2>`;
+  if (lhbCompareNote) html += `<p class="muted" style="margin:0 2px 6px">${escT(lhbCompareNote)}</p>`;
+  html += lhbCompare.length < 2
+    ? `<div class="box"><div class="muted">在近3日聚合或下方榜单点「对比」选 2–4 只，这里竖排并排看净额、机构、股通、占成交与涨跌。</div></div>`
+    : lhbCompare.map(compareCard).join("");
+  html += `<h2 class="sec">星标关注 · ${lhbStars.length} 只 · 本机保存</h2>`;
+  html += lhbStars.length
+    ? lhbStars.map(s => compareCard(s.code)).join("")
+    : `<div class="box"><div class="muted">还没有星标，在近3日聚合或下方榜单点 ☆ 关注。</div></div>`;
+  return html;
+}
+function lhbDiagHtml(){
+  const su = (LHB && LHB.suite) || {};
+  const dg = su.diag || {};
+  const row = (k, v) => `<div class="kv"><span class="k">${k}</span><span class="val">${escT(v)}</span></div>`;
+  return `<h2 class="sec">数据诊断</h2><div class="box">
+    ${row("数据源", dg.source || LHB.source || "缺失")}
+    ${row("数据日期", dg.date || LHB.date || "缺失")}
+    ${row("生成时间", LHB.generated_at || "缺失")}
+    ${row("缓存状态", LHB.source_ok ? "已发布榜单" : "缺失")}
+    ${row("席位明细行数", dg.seat_buy_rows == null ? "缺失" : `买 ${dg.seat_buy_rows} · 卖 ${dg.seat_sell_rows}`)}
+    ${row("席位抓取", dg.seat_error || "正常")}
+    ${row("回测窗口", su.signal_from ? `${su.signal_from} 至 ${su.signal_to || "—"}` : "缺失")}
+    ${row("自动刷新", dg.auto_refresh || "交易日傍晚晚间刷新")}
+  </div>`;
+}
+function lhbFilterHtml(total, shown){
+  const chip = (label, on, fn) => `<a href="javascript:void(0)" onclick="${fn}" style="${on ? "border-color:var(--gold);font-weight:700" : ""}">${label}</a>`;
+  return `<div class="chipgrid" role="group" aria-label="龙虎榜筛选">
+    ${chip("全部", lhbColor === "all", "lhbColor='all';renderLhb()")}
+    ${chip("红盘", lhbColor === "red", "lhbColor='red';renderLhb()")}
+    ${chip("绿盘", lhbColor === "green", "lhbColor='green';renderLhb()")}
+    <span class="muted" style="align-self:center">共 ${shown} / ${total} 只</span></div>
+  <div class="chipgrid" role="group" aria-label="龙虎榜净额阈值与单别筛选">
+    ${chip("不限净额", lhbThr === 0, "lhbThr=0;renderLhb()")}
+    ${chip("≥5000万", lhbThr === 5000, "lhbThr=5000;renderLhb()")}
+    ${chip("≥1亿", lhbThr === 10000, "lhbThr=10000;renderLhb()")}
+    ${chip("≥2亿", lhbThr === 20000, "lhbThr=20000;renderLhb()")}
+    ${chip("全部单", lhbKind === "all", "lhbKind='all';renderLhb()")}
+    ${chip("机构单", lhbKind === "inst", "lhbKind='inst';renderLhb()")}
+    ${chip("股通单", lhbKind === "hk", "lhbKind='hk';renderLhb()")}
+  </div>`;
+}
+function lhbPassFilter(x){
+  if (lhbColor === "red" && !(x.chg > 0)) return false;
+  if (lhbColor === "green" && !(x.chg < 0)) return false;
+  const rec = lhbBestRec(x);
+  if (Math.abs((rec && rec.net_wan) || 0) < lhbThr) return false;
+  if (lhbKind === "inst" && !(rec && rec.institution && rec.institution.net_wan)) return false;
+  if (lhbKind === "hk") {
+    const seats = rec && rec.seats ? [...(rec.seats.buy || []), ...(rec.seats.sell || [])] : [];
+    if (!seats.some(s => String(s.name || "").includes("股通"))) return false;
+  }
+  return true;
+}
+
 async function loadLhb(force){
   if (lhbLoaded && !force) { renderLhb(); return; }
   try {
@@ -1512,17 +1687,24 @@ async function loadLhb(force){
 }
 function renderLhb(){
   if (!LHB) return;
-  const stocks = (LHB.stocks || []).filter(x => !lhbMainOnly || x.mb !== false);
+  const allStocks = (LHB.stocks || []).filter(x => !lhbMainOnly || x.mb !== false);
+  const stocks = allStocks.filter(lhbPassFilter);
   $("#v-lhb").innerHTML = `
     <p class="muted" style="margin:2px 2px 4px">榜单日期 <b style="color:var(--gold)">${escT(LHB.date || "—")}</b> · 生成于 ${escT(LHB.generated_at || "—")}</p>
     <p class="muted" style="margin:0 2px 8px;line-height:1.6">来源：${escT(LHB.source || "")}。席位标签来自 UZI 游资席位百科匹配，匹配不上显示营业部全名；「机构专用」「沪股通专用」为席位原名。官方榜单傍晚发布：15:35 日构建放最近交易日榜，晚间约 18:00 刷新当日榜，页面日期即榜单实际日期。</p>
+    ${lhbOverviewHtml()}
     ${lhbSuiteHtml()}
+    ${lhbAggHtml()}
+    ${lhbSignalsHtml()}
+    ${lhbWatchHtml()}
+    ${lhbDiagHtml()}
     <h2 class="sec">最新榜单个股 · 席位明细与累计</h2>
     <label class="muted" style="display:block;margin:0 2px 10px"><input type="checkbox" id="lhbMb" ${lhbMainOnly ? "checked" : ""}> 只看主板非 ST（全市场共 ${LHB.count ?? (LHB.stocks || []).length} 只上榜）</label>
+    ${lhbFilterHtml(allStocks.length, stocks.length)}
     ${stocks.map(x => {
       const e = byPlain[x.c];
       const head = `<div class="grow"><div class="nm">${escT(x.n)}${x.mb === false ? '<span class="tag">非主板</span>' : ""}</div>
-        <div class="cd">${x.c} · 当日涨跌 <span class="${cls(x.chg)}">${sgn(x.chg)}</span></div></div>`;
+        <div class="cd">${x.c} · 当日涨跌 <span class="${cls(x.chg)}">${sgn(x.chg)}</span> ${lhbStarBtns(x.c, x.n)}</div></div>`;
       return `<div class="box">${e ? `<div class="card" style="box-shadow:none;padding:0;margin:0" onclick="openDetail('${e.s}')">${head}<div class="price"><div class="p">${fmt(e.p)}</div><div class="chg ${cls(e.chg)}">${sgn(e.chg)}</div></div></div>` : `<div style="display:flex">${head}</div>`}
       ${(x.records || []).map(lhbRecordHtml).join("")}${lhbCumHtml(x)}</div>`;
     }).join("") || '<p class="muted">该范围下无上榜股票。</p>'}`;
