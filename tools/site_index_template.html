@@ -1998,7 +1998,7 @@ function setupKline(cv, k, opts){
   cv._winState = KVIEW.state;
   if (info) info.innerHTML = kInfoHtml(k, n - 1);
   draw(-1);
-  let scrub = false, lastEdge = 0;
+  let scrub = false, lastEdge = 0, pan0 = null;
   const ptrs = new Map();
   let pinch = null;
   /* 手势仲裁交给 CSS touch-action: pan-y：纵向滑动浏览器接管滚页（pointercancel
@@ -2012,6 +2012,7 @@ function setupKline(cv, k, opts){
       scrub = false;
     } else {
       scrub = true;
+      pan0 = {x: e.clientX, va, vb};
       upd(va + kIndexAt(cv, vk, e.clientX));
     }
     if (e.cancelable) e.preventDefault();
@@ -2037,6 +2038,15 @@ function setupKline(cv, k, opts){
         }
       }
       return;
+    }
+    if (scrub && pan0 && ptrs.size === 1 && vb - va + 1 < n) {
+      const len = vb - va + 1, step = (cv.clientWidth - KPR - 4) / Math.max(1, len - 1);
+      const dBars = Math.round((pan0.x - e.clientX) / Math.max(1, step));
+      if (dBars !== 0) {
+        let na = Math.max(0, Math.min(n - len, pan0.va + dBars));
+        if (na !== va) { va = na; vb = na + len - 1; selG = Math.max(va, Math.min(vb, selG)); draw(selG - va); if (info) info.innerHTML = kInfoHtml(k, selG); if (opts.onSel) opts.onSel(selG); fireView(); }
+        return;
+      }
     }
     if (scrub || e.pointerType === "mouse") {
       /* 边缘跟随平移：已缩放时把光标拖出可见区边缘，区间跟随移动，
