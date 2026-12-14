@@ -7,6 +7,12 @@ name: daily-site
 # （tools/merge_shards.py 重算全集产物）+ 汇总后统一部署。
 on:
   workflow_dispatch:
+  # watchdog 重触发通道（2026-12-14 加固）：GitHub schedule 当天整批
+  # 未创建运行（盘中快照+daily-site 全停在 12-12），无 API token 时
+  # 靠 SSH 推送改动此触发文件即可重建；guard 对非 schedule 事件放行。
+  push:
+    branches: [main]
+    paths: [".github/trigger-daily-site.txt"]
   schedule:
     # 工作日 07:35 UTC = 15:35 CST（A股收盘后）
     - cron: "35 7 * * 1-5"
@@ -14,6 +20,10 @@ on:
     # 延迟约 12 小时才创建运行，备档 + 下方 guard 幂等守卫配合：
     # 主档（哪怕迟到）已发布当日数据时备档自动跳过，未发布则补跑。
     - cron: "35 11 * * 1-5"
+    # 晚间备档（2026-12-14 加固）：21:35 / 23:35 CST，guard 幂等，
+    # 当日已发布则秒跳过，未发布则补跑，避免 schedule 整批丢弃停更。
+    - cron: "35 13 * * 1-5"
+    - cron: "35 15 * * 1-5"
 
 permissions:
   contents: read
