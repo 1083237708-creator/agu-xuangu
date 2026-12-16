@@ -1,1 +1,1 @@
-retrigger target=2026-12-16 at=2026-12-16T15:52:00.221252+08:00
+retrigger target=2026-12-16 materials-sync at=2026-12-16T20:15:00+08:00
