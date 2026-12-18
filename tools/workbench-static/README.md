@@ -12,3 +12,4 @@
 - 部署：8 个既有部署工作流 upload 前盖 overlay（apply_overlay.py）；新工作流 workbench-static.yml 在 overlay push 时下载最新已发布站点盖 overlay 重部署。数据 JSON 路径不变。
 - 重新烘焙：更新 overlay/snapshot 后 push，自动部署。盘中 30 分钟重快照为二期（需定时烘焙通道）。
 - 已知缺口：本地烘焙出口拉 K/分时/盘口多失败，详情 bars/分析靠同站 data JSON 补齐；分时/五日/盘口服务端兜底为空（浏览器直连为主通道）；AI 存档为空（aiContent 无存档、辩论无存档）；龙虎个股席位 hasData 全 false。
+- 自动同步（2026-12-18补）：此前快照只靠手动烘焙push，周一收盘网址界面会停旧日期。已加3个交易日cron：agu-site-snapshot-intraday-1135午间轻量、agu-site-snapshot-close-1610收盘全量（含bundle字节同步）、agu-site-snapshot-evening-1950晚间龙虎榜/论坛；均含holding脱敏grep=0、海外指数不恢复、部署后curl验tradeDate。工作台本身：1分钟实时/30分钟量化非主板/15:35收盘/18:30论坛；网址数据JSON：GitHub intraday约每分钟、daily-site15:35+19:35备档、lhb18:30、watchdog15分钟stale重触发。盘中网址选股类快照只在11:35更新一次（实时价/分时/K线浏览器直连），非每30分钟全量。
