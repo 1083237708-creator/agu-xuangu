@@ -55,7 +55,7 @@ except Exception:  # noqa: BLE001
 
     CST = timezone.utc
 
-HOLDINGS = {"603278", "002820", "000889"}  # 大业股份 / 桂发祥 / 中嘉博创
+# 公开站脱敏（2026-12-18）：不写任何个股持仓标记，holding/hold 字段已删除
 CHART_DAYS = 130
 CODES_FILE = os.path.join(ROOT, "tools", "mainboard_codes.txt")
 
@@ -689,7 +689,6 @@ def _process_one(symbol: str):
                                                  turnover_item)
         rec = {
             "code": symbol, "plain": symbol[2:], "name": r["name"],
-            "holding": symbol[2:] in HOLDINGS,
             "date": r["date"], "close": r["close"], "chg": r["change_pct"],
             "data_date": guard["data_date"] or r["date"], "fresh": guard["fresh"],
             "open": _r2(last["open"]), "high": _r2(last["high"]),
@@ -857,7 +856,7 @@ def _search_entry(rec: dict, symbol: str) -> dict:
         "scp": rec["score"]["p"], "sct": rec["score"]["t"],
         "cap3": rec["cap"].get("net3"), "csd": rec["cap"].get("sd"),
         "turn": rec.get("turn"),
-        "hold": rec["holding"], "d": rec["date"], "fr": rec["fresh"],
+"d": rec["date"], "fr": rec["fresh"],
         "pg": rec["pg"], "sg": rec["sg"], "ssg": rec.get("ssg", []),
         "fm": rec["fm"],
         "tc": rec["tc"], "stg": rec["stg"]["stage"],
