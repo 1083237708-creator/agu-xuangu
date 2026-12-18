@@ -67,7 +67,7 @@ jobs:
           # exits successfully (skipped-no-artifact) until the next
           # successful publish re-seeds the artifact.
           tmp=$(mktemp)
-          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml intraday-snapshot-c.yml intraday-snapshot-d.yml intraday-snapshot-e.yml intraday-snapshot-f.yml lhb-evening.yml; do
+          for wf in daily-site.yml intraday-snapshot.yml intraday-snapshot-b.yml intraday-snapshot-c.yml intraday-snapshot-d.yml intraday-snapshot-e.yml intraday-snapshot-f.yml lhb-evening.yml workbench-static.yml; do
             gh api "repos/${{ github.repository }}/actions/workflows/$wf/runs?status=success&per_page=3" --jq '.workflow_runs[] | "\(.created_at) \(.id)"' >> "$tmp" || true
           done
           run_id=""; best_ts=""; checked=0
@@ -127,6 +127,11 @@ jobs:
           test -s site/forum.json
           test -s site/index.html
           test -s site/index.json
+
+      # 公开站一期：index.html 换血洗工作台 bundle + snapshot 快照
+      - name: Apply workbench-static overlay
+        if: steps.base.outputs.run_id != ''
+        run: python tools/workbench-static/apply_overlay.py site
 
       - name: Upload Pages artifact
         if: steps.base.outputs.run_id != ''

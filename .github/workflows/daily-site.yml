@@ -185,6 +185,10 @@ jobs:
       - name: Build forum.json (论坛栏)
         run: python tools/build_forum.py --site site
 
+      # 公开站一期：index.html 换血洗工作台 bundle + snapshot 快照
+      - name: Apply workbench-static overlay
+        run: python tools/workbench-static/apply_overlay.py site
+
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
