@@ -138,6 +138,40 @@
     });
   }
 
+  function allSearch(args) {
+    return Promise.all([
+      loadJson("snapshot/_universe.json"),
+      loadJson("snapshot/_zone_universe.json"),
+      loadJson("snapshot/_etf_universe.json"),
+    ]).then(function (us) {
+      var q = String(args.query || "").trim().replace(/\s+/g, "").toUpperCase();
+      var rows = [];
+      us[0].rows.forEach(function (r) {
+        rows.push({ code: r.code, name: r.name, board: "主板", price: r.price,
+          changePercent: r.changePercent, amount: r.amount || 0, hot: false });
+      });
+      us[1].rows.forEach(function (r) {
+        rows.push({ code: r.code, name: r.name,
+          board: { cyb: "创业板", kcb: "科创板", st: "ST" }[r.board] || r.board,
+          price: r.price, changePercent: r.changePercent,
+          amount: r.amount || 0, hot: false });
+      });
+      us[2].rows.forEach(function (r) {
+        rows.push({ code: r.code, name: r.name, board: "ETF", price: r.price,
+          changePercent: r.changePercent, amount: r.amount || 0, hot: false });
+      });
+      var rank = function (r) {
+        return r.code === q ? 0 : r.code.indexOf(q) === 0 ? 1
+          : r.name.toUpperCase().indexOf(q) === 0 ? 2 : 3;
+      };
+      var hits = !q ? [] : rows.filter(function (r) {
+        return r.code.indexOf(q) >= 0 || r.name.toUpperCase().indexOf(q) >= 0;
+      }).sort(function (a, b) { return rank(a) - rank(b) || b.amount - a.amount; });
+      return { rows: hits.slice(0, 30), total: hits.length, hotChips: [],
+        tradeDate: us[0].tradeDate };
+    });
+  }
+
   function mutation(action, args) {
     switch (action) {
       case "refreshSnapshot":
@@ -356,8 +390,9 @@
         errors: { wanzhu: "公开版脱敏不公开", tgb: "公开版脱敏不公开", jisilu: "公开版脱敏不公开" } }));
     }
     if (action === "getScreener" && args.query) return screenerSearch(args).then(reply);
-    if (action === "getEtfs" && args.query) return etfSearch(args).then(reply);
+    if (action === "getEtfs") return etfSearch(args).then(reply);
     if (action === "searchZoneStocks") return zoneSearch(args).then(reply);
+    if (action === "searchAllStocks") return allSearch(args).then(reply);
     if (action === "getQuantScreen" && args.strategy) {
       return loadSnap("getQuantScreen", { strategy: "", limit: 30 }).then(function (d) {
         var rows = (d.rows || []).filter(function (r) {
