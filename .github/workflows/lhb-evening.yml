@@ -16,6 +16,11 @@ name: lhb-evening
 # lhb.json; verify data/*.json >= 3000 and lhb.json exists before deploy.
 on:
   workflow_dispatch:
+  # watchdog 重触发通道（同 daily-site）：无 API token 时 SSH 推送改动
+  # 此触发文件即可手动跑晚间档（含 mood/national 重生）。
+  push:
+    branches: [main]
+    paths: [".github/trigger-lhb-evening.txt"]
   schedule:
     # CST 18:30 = UTC 10:30, fallback CST 19:00 = UTC 11:00
     - cron: "30 10 * * 1-5"
@@ -48,7 +53,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install requests
+        run: pip install requests akshare
 
       - name: Find newest successful site run (base)
         id: base
@@ -113,6 +118,18 @@ jobs:
       - name: Refresh forum.json (论坛栏)
         if: steps.base.outputs.run_id != ''
         run: python tools/build_forum.py --site site
+
+      # 情绪/国家队晚间重生（2026-12-21 修复）：此前 mood/national 只在
+      # daily-site 全量构建生成，午间构建已把 index trade_date 推到当日后
+      # daily-site 15:35/19:35/21:35 guard 全部跳过，两卡停在上午 11:15/11:16。
+      # 晚间档（18:30/19:00）在此轻量重生，失败自带旧版兜底不拖垮发布。
+      - name: Refresh mood.json (情绪三模块)
+        if: steps.base.outputs.run_id != ''
+        run: python tools/build_mood.py --site site
+
+      - name: Refresh national.json (国家队三模块)
+        if: steps.base.outputs.run_id != ''
+        run: python tools/build_national_team.py --out site
 
       - name: Guard - refuse to deploy if data is incomplete
         if: steps.base.outputs.run_id != ''

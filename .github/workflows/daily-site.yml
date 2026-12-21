@@ -80,9 +80,27 @@ jobs:
               emit(False, f"live index.json check failed ({e}): build proceeds")
               raise SystemExit(0)
 
-          emit(live == target,
-               f"target trade_date={target} live trade_date={live} "
-               f"-> {'skip' if live == target else 'build'}")
+          # 2026-12-21 修复：午间构建已把 index 推到当日时，只看 trade_date
+          # 会让 15:35/19:35/21:35 备档全跳过、mood/national 停在上午。
+          # 跳过须同时满足 mood/national 均为当日 15:00 后生成。
+          fresh = live == target
+          detail = ""
+          if fresh:
+              for name in ("mood.json", "national.json"):
+                  try:
+                      req = urllib.request.Request(
+                          f"https://1083237708-creator.github.io/agu-xuangu/{name}",
+                          headers={"User-Agent": "daily-site-guard"})
+                      with urllib.request.urlopen(req, timeout=30) as r:
+                          gen = str(json.load(r).get("generated_at", ""))
+                  except Exception as e:
+                      gen = f"ERR {e}"
+                  ok = gen[:10] == target and gen[11:16] >= "15:00"
+                  detail += f" {name} generated_at={gen} fresh={ok}"
+                  fresh = fresh and ok
+          emit(fresh,
+               f"target trade_date={target} live trade_date={live}{detail} "
+               f"-> {'skip' if fresh else 'build'}")
           PYEOF
 
   shard:
