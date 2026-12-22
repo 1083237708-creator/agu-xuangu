@@ -630,7 +630,7 @@ function nteamHomePanel(){
   return head + `<div class="box" onclick="switchView('nteam')" style="cursor:pointer">
     <div class="kv"><span class="k">监控池 ${t.pool_n ?? "—"} 只 · 当日估算净申购（覆盖 ${t.covered_1d ?? "—"} 只）</span><span class="val ${cls(t.flow_1d_yi)}" style="font-weight:700">${yiTxt(t.flow_1d_yi)}</span></div>
     <div class="kv"><span class="k">近 5 日 / 近 20 日合计</span><span class="val"><span class="${cls(t.flow_5d_yi)}">${yiTxt(t.flow_5d_yi)}</span> / <span class="${cls(t.flow_20d_yi)}">${yiTxt(t.flow_20d_yi)}</span></span></div>
-    <div class="muted" style="margin-top:6px">份额日期 ${escT(f.date || "—")}${pat} · 全市场申赎估算，非国家队专项数据 · 点开看 17 只明细、中信期货席位与国家队个股持仓</div></div>`;
+    <div class="muted" style="margin-top:6px">份额日期 ${escT(f.date || "—")}${f.stale ? "（stale，非今日）" : ""}${f.kept_from_prev ? " · 沿用上一版" : ""}${pat} · 全市场申赎估算，非国家队专项数据 · 点开看 17 只明细、中信期货席位与国家队个股持仓</div></div>`;
 }
 async function loadNteam(force){
   if (ntLoaded && !force) { renderNteam(); return; }
@@ -653,7 +653,7 @@ function renderNteam(){
       <div class="kv"><span class="k">池合计当日估算净申购</span><span class="val ${cls(t.flow_1d_yi)}" style="font-weight:700">${yiTxt(t.flow_1d_yi)}</span></div>
       <div class="kv"><span class="k">近 5 日 / 近 20 日</span><span class="val"><span class="${cls(t.flow_5d_yi)}">${yiTxt(t.flow_5d_yi)}</span> / <span class="${cls(t.flow_20d_yi)}">${yiTxt(t.flow_20d_yi)}</span></span></div>
       <div class="kv"><span class="k">沪深300 当日</span><span class="val"><span class="${cls(hs.chg_pct)}">${hs.chg_pct == null ? "—" : sgn(hs.chg_pct)}</span>${hs.pattern ? " · " + escT(hs.pattern) : ""}</span></div>
-      <div class="muted" style="margin-top:6px">份额日期 ${escT(f.date || "—")} · 生成于 ${escT(NT.generated_at || "—")}</div></div>`;
+      <div class="muted" style="margin-top:6px">份额日期 ${escT(f.date || "—")}${f.date_min && f.date_min !== f.date ? "（池内最早 " + escT(f.date_min) + "）" : ""}${f.stale ? "（stale，非今日）" : ""}${f.kept_from_prev ? " · 沿用上一版" : ""} · 生成于 ${escT(NT.generated_at || "—")}${NT.checked_at ? " · 本轮检查 " + escT(NT.checked_at) + "（全模块沿用，未更新）" : ""}${f.stale_note ? "<br>" + escT(f.stale_note) : ""}</div></div>`;
     html += (f.rows || []).map(r => `<div class="card">
       <div class="grow"><div class="nm">${escT(r.name)}</div>
       <div class="cd">${r.code} · ${escT(r.group)} · 份额 ${r.shares_yi == null ? "—" : fmt(r.shares_yi) + "亿份"} · 分位 ${r.pct == null ? "—" : fmt(r.pct, 1) + "%"}（${r.hist_days ?? 0} 日样本）</div></div>
@@ -668,7 +668,7 @@ function renderNteam(){
     <div class="muted" style="line-height:1.7">L1 年报实名：${escT((anc.l1_annual || {}).status || "—")}——${escT((anc.l1_annual || {}).note || "")}<br>L2 季报锚：${escT((anc.l2_quarter || {}).status || "—")}——${escT((anc.l2_quarter || {}).note || "")}</div></div>`;
   html += `<h2 class="sec">中信期货席位净持仓（股指期货）</h2>`;
   if (c.source_ok) {
-    html += `<p class="muted" style="margin:0 2px 6px">数据日期 ${escT(c.date || "—")} · 单位：手</p>` +
+    html += `<p class="muted" style="margin:0 2px 6px">数据日期 ${escT(c.date || "—")}${c.stale ? "（stale，非今日）" : ""}${c.kept_from_prev ? " · 沿用上一版" : ""} · 单位：手</p>` +
       (c.rows || []).map(r => `<div class="box" style="display:flex;justify-content:space-between;align-items:center">
         <div><div class="nm">${escT(r.label)}</div><div class="cd">多单 ${r.long_oi == null ? "—" : r.long_oi} · 空单 ${r.short_oi == null ? "—" : r.short_oi}</div></div>
         <div class="price"><div class="p" style="font-size:15px"><span class="${cls(r.net)}">${r.net == null ? "—" : (r.net > 0 ? "+" : "") + r.net}</span></div>
@@ -730,7 +730,8 @@ function renderMood(){
   const th = MOOD.thermo || {}, va = MOOD.valuation || {}, ex = MOOD.extras || {};
   const hist = MOOD.history || {}, days = hist.days || [];
   const kv = (k, v) => `<div class="kv"><span class="k">${k}</span><span class="val">${v}</span></div>`;
-  let html = `<h2 class="sec">短线情绪温度计（${escT(th.date || MOOD.date || "")}）</h2>`;
+  let html = `<h2 class="sec">短线情绪温度计（${escT(th.date || MOOD.date || "")}${MOOD.stale ? " · stale，非今日" : ""}）</h2>`;
+  if (MOOD.stale_note) html += `<p class="muted" style="margin:0 2px 6px;line-height:1.6">数据日回验：${escT(MOOD.stale_note)}</p>`;
   html += `<div class="box"><h3>情绪温度：<span style="color:${scoreColor(th.temp || 50)}">${escT(th.stage || "缺失")} ${th.temp ?? "—"}</span>
     ${th.temp_pct != null ? `<span class="muted" style="font-weight:400">近 ${th.history_days ?? days.length} 日分位 ${fmt(th.temp_pct, 0)}%</span>` : ""}</h3>
     <canvas id="moodSpark" style="width:100%;height:34px"></canvas>
@@ -1333,7 +1334,8 @@ async function loadIntra(force, auto){
           <div class="muted" style="font-size:11px">全市场家数见下方盘中情绪（东财四池口径）</div></div>
       </div>
       <div class="grid" style="grid-template-columns:repeat(4,1fr)">${idxHtml}</div>
-      ${s.sentiment ? `<div class="box"><h3>盘中情绪（盘中口径）</h3>
+      ${s.sentiment ? `<div class="box"><h3>盘中情绪（盘中口径${s.sentiment.date ? " · 数据日 " + escT(s.sentiment.date) : ""}${s.sentiment.stale ? " · stale，非今日" : ""}）</h3>
+        ${s.sentiment.stale_note ? `<div class="muted" style="margin-bottom:4px;line-height:1.6">数据日回验：${escT(s.sentiment.stale_note)}</div>` : ""}
         <div class="kv"><span class="k">涨停 / 炸板 / 跌停</span><span class="val"><span class="up">${s.sentiment.limit_up ?? "—"}</span> / ${s.sentiment.broken ?? "—"} / <span class="down">${s.sentiment.limit_down ?? "—"}</span></span></div>
         <div class="kv"><span class="k">炸板率</span><span class="val">${s.sentiment.broken_rate == null ? "—" : fmt(s.sentiment.broken_rate, 1) + "%"}</span></div>
         <div class="kv"><span class="k">最高连板</span><span class="val">${s.sentiment.max_ladder ?? "—"} 板</span></div>

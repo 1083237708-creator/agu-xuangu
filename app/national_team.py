@@ -20,7 +20,12 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import datetime
+
+try:
+    from app.tradedate import expected_trade_date, now_cst, prev_weekday
+except ImportError:  # 直接以脚本方式运行
+    from tradedate import expected_trade_date, now_cst, prev_weekday  # type: ignore
 
 import requests
 
@@ -146,7 +151,75 @@ def _hs300_chg() -> float | None:
     return None
 
 
-def build_etf_flows(prev_doc: dict | None) -> dict:
+def _sz_assign_date(sz_today: dict, sz_hist: dict, cal: list[str],
+                    sse_dates: set[str], now=None):
+    """深市份额快照定日（2026-12-22「昨池标今日」同类修复）。
+
+    深交所快照接口不带数据日期，旧实现直接标交易日历最后一日
+    （cal[-1]）：当日份额未披露时昨日快照被标成今日。现规则：
+    - 候选日 = 日历中 ≤ 预期交易日（CST ≥09:25 才算今日）的最后一日；
+    - 快照与已记录最后一日逐只完全相同且候选日更新 ⇒ 未更新，
+      不写新日期、sz_date 停在已记录日并标 stale；
+    - 候选日 < CST 今日（盘前/周末，披露应已完成）或沪市当日份额
+      已发布（sse_dates 含候选日，交易所同批披露交叉校验）⇒
+      标候选日；
+    - 候选日 = 今日但沪市当日份额未发布 ⇒ 日期未回验，暂不落盘
+      标今日（下一轮盘前/披露后自然补上），标 stale+unverified。
+    返回 (assign_date|None, meta{sz_date, stale, verified, note})。
+    """
+    n = now_cst(now)
+    today_iso = n.date().isoformat()
+    exp_iso = expected_trade_date(n).isoformat()
+    cand = max((d for d in cal if d <= exp_iso), default=None)
+    rec_dates = [d for hist in sz_hist.values() for d in hist]
+    last_rec = max(rec_dates) if rec_dates else None
+    if not sz_today or cand is None:
+        return None, {"sz_date": last_rec, "stale": True,
+                      "verified": False,
+                      "note": "深市份额快照未取到或日历无候选日，标缺失"}
+    same_as_last = bool(last_rec) and all(
+        sz_hist.get(c, {}).get(last_rec) == v
+        for c, v in sz_today.items())
+    if same_as_last and last_rec < cand:
+        return None, {"sz_date": last_rec, "stale": True,
+                      "verified": True,
+                      "note": (f"深市份额快照与 {last_rec} 已记录值逐只"
+                               "完全相同，判定当日未更新，不标今日")}
+    if cand == last_rec:
+        return cand, {"sz_date": cand, "stale": cand < today_iso,
+                      "verified": True, "note": ""}
+    if cand < today_iso or cand in sse_dates:
+        return cand, {"sz_date": cand, "stale": cand < today_iso,
+                      "verified": True, "note": ""}
+    return None, {"sz_date": last_rec, "stale": True,
+                  "verified": False,
+                  "note": (f"深市份额快照已变化但 {cand} 沪市份额尚未"
+                           "发布、日期未回验，暂不标今日")}
+
+
+def _drop_unpublished_sse_tail(sse_series: dict, cal: list[str],
+                               now=None) -> list[str]:
+    """剔除沪市「今日」份额若与上一交易日逐只完全相同（未披露时
+    源回填昨日值冒充今日）。只查 ≥CST 今日的尾日，历史显式日期
+    查询不回填、不动。返回被剔日期列表。"""
+    today_iso = now_cst(now).date().isoformat()
+    dropped = []
+    for i, d in enumerate(cal):
+        if d < today_iso or i == 0:
+            continue
+        prev = cal[i - 1]
+        cur = {c: s.get(d) for c, s in sse_series.items()
+               if s.get(d) is not None}
+        old = {c: s.get(prev) for c, s in sse_series.items()
+               if s.get(prev) is not None}
+        if cur and cur == old:
+            for s in sse_series.values():
+                s.pop(d, None)
+            dropped.append(d)
+    return dropped
+
+
+def build_etf_flows(prev_doc: dict | None, now=None) -> dict:
     """prev_doc：上一版 national.json（深市历史积累的回读来源）。"""
     import akshare as ak
     from app.data import get_bars
@@ -194,7 +267,11 @@ def build_etf_flows(prev_doc: dict | None) -> dict:
                     sse_series[c][dstr] = v
     if got_dates == 0:
         out["note"] = "上交所 ETF 份额接口本轮未取到数据"
+        out.update({"stale": True, "verified": False,
+                    "expected_date": expected_trade_date(now).isoformat()})
         return out
+    # 今日份额未披露时源可能回填昨日值：与上一交易日逐只相同则剔除
+    sse_dropped = _drop_unpublished_sse_tail(sse_series, cal, now=now)
 
     # —— 深市份额：最新快照 + 历史积累 ——
     sz_hist: dict[str, dict[str, float]] = {}
@@ -204,7 +281,6 @@ def build_etf_flows(prev_doc: dict | None) -> dict:
             if isinstance(old.get(c), dict):
                 sz_hist[c] = {str(k): float(v) for k, v in old[c].items()}
     sz_today: dict[str, float] = {}
-    sz_date = cal[-1] if cal else None
     try:
         df = ak.fund_etf_scale_szse()
         for _, row in df.iterrows():
@@ -215,9 +291,13 @@ def build_etf_flows(prev_doc: dict | None) -> dict:
                     sz_today[code] = v
     except Exception as e:  # noqa: BLE001
         out["note"] = f"深交所份额快照失败：{str(e)[:60]}"
-    if sz_today and sz_date:
+    # 快照不带日期：经 _sz_assign_date 回验定日，未回验不标今日
+    sse_dates = {d for s in sse_series.values() for d in s}
+    sz_assign, sz_meta = _sz_assign_date(sz_today, sz_hist, cal,
+                                         sse_dates, now=now)
+    if sz_assign:
         for c, v in sz_today.items():
-            sz_hist.setdefault(c, {})[sz_date] = v
+            sz_hist.setdefault(c, {})[sz_assign] = v
     for c in list(sz_hist):
         items = sorted(sz_hist[c].items())[-SZ_HIST_KEEP:]
         sz_hist[c] = dict(items)
@@ -293,9 +373,25 @@ def build_etf_flows(prev_doc: dict | None) -> dict:
         else:
             pattern = "逢跌净赎回" if chg < 0 else "逢涨净赎回"
     dates = [r["date"] for r in rows if r.get("date")]
+    exp_iso = expected_trade_date(now).isoformat()
+    date_min = min(dates) if dates else None
+    date_max = max(dates) if dates else None
+    stale = bool(sz_meta.get("stale")) or (date_min or "") < exp_iso
+    stale_bits = [b for b in (sz_meta.get("note"),
+                              f"沪市 {'/'.join(sse_dropped)} 份额与上一"
+                              "交易日完全相同，判定未披露已剔除"
+                              if sse_dropped else "",
+                              f"池内最早份额日期 {date_min} 早于预期"
+                              f"交易日 {exp_iso}" if date_min
+                              and date_min < exp_iso else "") if b]
     out.update({
         "source_ok": True,
-        "date": max(dates) if dates else None,
+        "date": date_max,
+        "date_min": date_min, "date_max": date_max,
+        "expected_date": exp_iso,
+        "stale": stale, "verified": bool(sz_meta.get("verified")),
+        "stale_note": "；".join(stale_bits),
+        "sz_date": sz_meta.get("sz_date"),
         "rows": rows,
         "totals": {"flow_1d_yi": t1, "flow_5d_yi": t5, "flow_20d_yi": t20,
                    "covered_1d": n1, "covered_5d": n5, "covered_20d": n20,
@@ -303,31 +399,83 @@ def build_etf_flows(prev_doc: dict | None) -> dict:
         "hs300": {"chg_pct": chg, "pattern": pattern},
         "note": ("份额为沪深交易所官方披露；净申购额 = Δ份额 × 当日收盘价"
                  "估算，是全市场申赎估算、非国家队专项数据。深市份额历史"
-                 "自本站上线起逐日积累（hist_days 为实际样本天数）。"),
+                 "自本站上线起逐日积累（hist_days 为实际样本天数）。"
+                 + ("日期回验：" + "；".join(stale_bits) + "。"
+                    if stale_bits else "")),
     })
     return out
 
 
 # ---------------------------------------------------------------- 模块二
-def build_citic_futures() -> dict:
-    out: dict = {"source_ok": False, "date": None, "rows": [], "note": ""}
-    import akshare as ak
+def _citic_signature(df) -> frozenset:
+    """中金所排名内容指纹（品种/席位/多空持仓），日期回验用。"""
+    cols = [c for c in ("variety", "long_party_name",
+                        "long_open_interest", "short_party_name",
+                        "short_open_interest") if c in df.columns]
+    if not cols:
+        return frozenset()
+    return frozenset(tuple(str(x) for x in row)
+                     for row in df[cols].itertuples(index=False))
 
+
+def build_citic_futures(now=None, fetch_fn=None) -> dict:
+    """日期守卫（2026-12-22）：预期交易日闸门（CST ≥09:25 才算
+    今日，盘前预期=上一工作日）+ 内容回验——请求日排名与上一
+    工作日完全相同判定旧榜冒充、日期回退标 stale，不贴请求日期。
+    fetch_fn(date_str)->df 可注入测试。"""
+    out: dict = {"source_ok": False, "date": None, "rows": [], "note": "",
+                 "stale": True, "verified": False,
+                 "expected_date": expected_trade_date(now).isoformat()}
+    if fetch_fn is None:
+        import akshare as ak
+
+        fetch_fn = lambda ds: ak.futures_rank_table_cffex(date=ds)  # noqa: E731
+    cache: dict = {}
+
+    def get(d):
+        if d not in cache:
+            try:
+                got = fetch_fn(d.strftime("%Y%m%d"))
+                cache[d] = got if got is not None and len(got) else None
+            except Exception:  # noqa: BLE001
+                cache[d] = None
+        return cache[d]
+
+    cand = expected_trade_date(now)
     df = None
-    used = None
-    today = datetime.now(CST).date()
-    for back in range(0, 6):
-        d = today - timedelta(days=back)
-        try:
-            got = ak.futures_rank_table_cffex(date=d.strftime("%Y%m%d"))
-        except Exception:  # noqa: BLE001
-            continue
-        if got is not None and len(got):
-            df, used = got, d
+    for _ in range(9):
+        df = get(cand)
+        if df is not None:
             break
+        cand = prev_weekday(cand)
     if df is None:
-        out["note"] = "中金所会员持仓排名近 6 日均未取到（未发布或接口异常）"
+        out["note"] = "中金所会员持仓排名近 9 个工作日均未取到（未发布或接口异常）"
         return out
+    verified, rolled = False, []
+    for _ in range(9):
+        prev = prev_weekday(cand)
+        prev_df = get(prev)
+        if prev_df is None:
+            break
+        if _citic_signature(df) == _citic_signature(prev_df) \
+                and _citic_signature(df):
+            rolled.append(cand.isoformat())
+            cand, df = prev, prev_df
+            continue
+        verified = True
+        break
+    used = cand
+    stale = used < now_cst(now).date()
+    stale_note = ""
+    if rolled:
+        stale_note = (f"请求 {'/'.join(rolled)} 排名与上一交易日完全"
+                      f"相同，判定旧榜冒充，数据日回退为 "
+                      f"{used.isoformat()}")
+    elif stale:
+        stale_note = f"数据日为上一交易日 {used.isoformat()}（stale，非今日）"
+    if not verified:
+        stale_note = (stale_note + "；" if stale_note else "") + \
+            "上一交易日排名未取到，日期未完成内容回验"
 
     rows = []
     for var, label in (("IH", "上证50 IH"), ("IF", "沪深300 IF"),
@@ -360,11 +508,14 @@ def build_citic_futures() -> dict:
                      "net": int(lo - so), "net_chg": net_chg})
     out.update({
         "source_ok": True,
-        "date": used.strftime("%Y-%m-%d") if used else None,
+        "date": used.isoformat(),
+        "stale": stale, "verified": verified,
+        "stale_note": stale_note,
         "rows": rows,
         "note": ("中金所每日会员成交持仓排名，中信期货(代客)席位在各品种"
                  "全部合约上的持仓合计；为席位全部客户合计，仅作套保"
-                 "动向参考，不代表中信期货自营或国家队仓位。"),
+                 "动向参考，不代表中信期货自营或国家队仓位。"
+                 + (f"日期回验：{stale_note}。" if stale_note else "")),
     })
     return out
 
@@ -549,6 +700,9 @@ def build_state_holdings() -> dict:
             counts[r["entity"]] = counts.get(r["entity"], 0) + 1
     out.update({
         "source_ok": True, "rows": rows, "entity_counts": counts,
+        # 季度报告期即数据日，如实标注、不冒充今日
+        "date": period, "stale": False, "verified": True,
+        "stale_note": f"季度级数据，报告期 {period}",
         "note": ("东财数据中心十大流通股东（RPT_F10_EH_FREEHOLDERS），按"
                  "国家队主体名单匹配：中央汇金/证金公司/社保基金/国新系/"
                  "诚通系/梧桐树/大基金；同一主体多组合合并计算。季度级"
@@ -573,17 +727,30 @@ ANCHORS = {
 }
 
 
-def build_national_team(prev_doc: dict | None = None) -> dict:
+def build_national_team(prev_doc: dict | None = None, now=None) -> dict:
+    """generated_at = 本轮构建时间（CST，如实）；各模块数据日见
+    模块内 date/period + stale，顶层 stale_modules 汇总明示，
+    顶层时间不冒充各模块数据新鲜度（2026-12-22 定版）。"""
     doc: dict = {
-        "generated_at": datetime.now(CST).strftime("%Y-%m-%d %H:%M"),
+        "generated_at": now_cst(now).strftime("%Y-%m-%d %H:%M"),
+        "expected_date": expected_trade_date(now).isoformat(),
         "anchors": ANCHORS,
     }
-    for key, fn in (("etf_flows", lambda: build_etf_flows(prev_doc)),
-                    ("citic", build_citic_futures),
+    for key, fn in (("etf_flows", lambda: build_etf_flows(prev_doc,
+                                                         now=now)),
+                    ("citic", lambda: build_citic_futures(now=now)),
                     ("holdings", build_state_holdings)):
         try:
             doc[key] = fn()
         except Exception as e:  # noqa: BLE001
-            doc[key] = {"source_ok": False,
+            doc[key] = {"source_ok": False, "date": None,
+                        "stale": True, "verified": False,
                         "note": f"构建失败：{str(e)[:100]}"}
+    doc["stale_modules"] = [k for k in ("etf_flows", "citic", "holdings")
+                            if (doc.get(k) or {}).get("stale")
+                            or not (doc.get(k) or {}).get("source_ok")]
+    doc["module_dates"] = {
+        k: (doc.get(k) or {}).get("date")
+        or (doc.get(k) or {}).get("period")
+        for k in ("etf_flows", "citic", "holdings")}
     return doc

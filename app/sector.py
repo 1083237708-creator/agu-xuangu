@@ -63,20 +63,22 @@ def _summary(force: bool = False) -> list[dict] | None:
 
 
 def _zt_rows() -> list[dict]:
-    """涨停池原始行（与情绪模块同一数据层：东财 push2ex 直连）。源失败返回空。"""
-    from datetime import date, timedelta
+    """涨停池原始行（与情绪模块同一数据层：东财 push2ex 直连）。源失败返回空。
 
-    from .sentiment import fetch_pools
+    日期守卫（2026-12-22）：走 fetch_pools_verified（预期交易日
+    闸门+内容回验），盘前只拿到昨日池时它就是昨日池、不得当今日
+    涨停成员计入板块强势股——stale 时返回空（板块涨停项标缺失
+    口径），宁缺毋冒充。
+    """
+    from .sentiment import fetch_pools_verified
 
-    for back in range(0, 6):
-        d = (date.today() - timedelta(days=back)).strftime("%Y%m%d")
-        try:
-            rows = fetch_pools(d)["zt"]["rows"]
-        except Exception:  # noqa: BLE001
-            continue
-        if rows:
-            return rows
-    return []
+    try:
+        pools, _eff, meta = fetch_pools_verified()
+    except Exception:  # noqa: BLE001
+        return []
+    if not pools or meta.get("stale") or not meta.get("verified"):
+        return []
+    return pools["zt"]["rows"] or []
 
 
 def _sector_top3(leader: dict, zt_members: list[dict]) -> list[dict]:
@@ -206,9 +208,11 @@ def _industry_series(name: str) -> pd.DataFrame | None:
             pass
     try:
         import akshare as ak
-        from datetime import date, timedelta
+        from datetime import timedelta
 
-        end = date.today()
+        from .tradedate import now_cst
+
+        end = now_cst().date()  # CST，禁止 date.today() 裸用（Actions=UTC）
         with _AK_LOCK:
             df = ak.stock_board_industry_index_ths(
                 symbol=name, start_date=(end - timedelta(days=280)).strftime("%Y%m%d"),

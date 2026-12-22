@@ -78,16 +78,19 @@ def main() -> None:
         nh = _new_high_stats(args.site)
         doc = build_mood_doc(prev_doc=prev, new_high=nh)
     except Exception as e:  # noqa: BLE001
-        from datetime import datetime
+        from app.tradedate import now_cst
 
         doc = {"available": False,
-               "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+               "generated_at": now_cst().strftime("%Y-%m-%d %H:%M"),
+               "date": None, "stale": True, "verified": False,
                "note": f"情绪模块构建异常：{str(e)[:120]}",
                "missing": ["mood 构建异常"]}
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
     print(f"[info] mood.json 已生成：available={doc.get('available')}，"
-          f"date={doc.get('date')}，"
+          f"date={doc.get('date')}，expected={doc.get('expected_date')}，"
+          f"stale={doc.get('stale')}，verified={doc.get('verified')}，"
+          f"history_written={doc.get('history_written')}，"
           f"missing={doc.get('missing')}", flush=True)
 
 

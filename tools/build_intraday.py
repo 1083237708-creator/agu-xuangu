@@ -150,28 +150,42 @@ GOOD_KW = ("中标", "签约", "增持", "回购", "预增", "扭亏", "获批",
            "合作", "分红")
 
 
-def _intraday_sentiment() -> dict | None:
+def _intraday_sentiment(now=None, fetch_fn=None) -> dict | None:
     """盘中情绪快照（push2ex 四池盘中口径）：涨停数/炸板率/最高连板/晋级率。
 
     与盘后 app/sentiment.py 的全量情绪周期评分是两套口径：这里只报四池
     原始量，不算综合分。失败返回 None（页面标缺失）。
+    日期守卫（2026-12-22）：走 fetch_pools_verified——预期交易日
+    闸门（CST ≥09:25 才算今日）+ 与上一交易日池内容回验；盘前/
+    节假日拿到旧池时 date=实际数据日、stale=True 明示，不标今日。
     """
     try:
         if ROOT not in sys.path:
             sys.path.insert(0, ROOT)
-        from app.sentiment import fetch_pools
+        from app.sentiment import fetch_pools, fetch_pools_verified
 
-        pools = fetch_pools(datetime.now(CST).strftime("%Y%m%d"))
-        # push2ex 单池瞬时失败时该池 tc=None、rows=[]：整组重试一次；
-        # 仍失败的池按缺失处理（None），绝不把失败误读成 0。
-        if any((pools.get(k) or {}).get("tc") is None
-               for k in ("zt", "zb", "dt", "prev")):
-            time.sleep(2)
-            pools2 = fetch_pools(datetime.now(CST).strftime("%Y%m%d"))
-            for k in ("zt", "zb", "dt", "prev"):
-                if (pools.get(k) or {}).get("tc") is None \
-                        and (pools2.get(k) or {}).get("tc") is not None:
-                    pools[k] = pools2[k]
+        raw_fetch = fetch_fn or fetch_pools
+
+        def _fetch_retry(ds: str) -> dict:
+            pools = raw_fetch(ds)
+            # push2ex 单池瞬时失败时该池 tc=None、rows=[]：整组重试
+            # 一次；仍失败的池按缺失处理（None），绝不把失败误读成 0。
+            if any((pools.get(k) or {}).get("tc") is None
+                   for k in ("zt", "zb", "dt", "prev")):
+                time.sleep(2)
+                pools2 = raw_fetch(ds)
+                for k in ("zt", "zb", "dt", "prev"):
+                    if (pools.get(k) or {}).get("tc") is None \
+                            and (pools2.get(k) or {}).get("tc") is not None:
+                        pools[k] = pools2[k]
+            return pools
+
+        pools, eff_d, meta = fetch_pools_verified(
+            now=now, fetch_fn=_fetch_retry)
+        if pools is None or eff_d is None:
+            print(f"[warn] 盘中情绪四池未取到：{meta.get('note')}",
+                  flush=True)
+            return None
         zt, zb, dt, prev = (pools.get(k) or {} for k in ("zt", "zb", "dt", "prev"))
         zt_rows, prev_rows = zt.get("rows") or [], prev.get("rows") or []
         n_zt = int(zt["tc"]) if zt.get("tc") is not None else len(zt_rows)
@@ -182,6 +196,11 @@ def _intraday_sentiment() -> dict | None:
         promoted = sum(1 for cd in prev_codes if cd in zt_codes)
         prev_chgs = [r.get("chg") for r in prev_rows if r.get("chg") is not None]
         return {
+            "date": eff_d.isoformat(),
+            "expected_date": meta.get("expected_date"),
+            "stale": meta.get("stale", True),
+            "verified": meta.get("verified", False),
+            "stale_note": meta.get("note", ""),
             "limit_up": n_zt, "broken": n_zb, "limit_down": n_dt,
             "broken_rate": round(n_zb / (n_zt + n_zb) * 100, 1)
             if (n_zb is not None and (n_zt + n_zb)) else None,

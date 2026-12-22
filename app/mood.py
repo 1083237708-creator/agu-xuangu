@@ -45,6 +45,11 @@ from zoneinfo import ZoneInfo
 
 _TZ = ZoneInfo("Asia/Shanghai")
 
+try:
+    from app.tradedate import expected_trade_date, now_cst, resolve_pool
+except ImportError:  # 直接以脚本方式运行 app/mood.py 时
+    from tradedate import expected_trade_date, now_cst, resolve_pool  # type: ignore
+
 
 def _r2(x) -> float | None:
     if x is None:
@@ -189,15 +194,22 @@ def _push2ex_pools(eff_str: str) -> dict | None:
         return None
 
 
-def _find_pools() -> tuple[dict | None, str | None]:
-    """从今天起向前找最近有涨停池的交易日（与 sentiment 同口径）。"""
-    for back in range(0, 6):
-        d = date.today() - timedelta(days=back)
-        ds = d.strftime("%Y%m%d")
-        pools = _ak_pools(ds) or _push2ex_pools(ds)
-        if pools:
-            return pools, d.isoformat()
-    return None, None
+def _find_pools(now: datetime | None = None, fetch_fn=None):
+    """预期交易日闸门 + 池内容回验后取四池（2026-12-22 定版）。
+
+    旧实现从 date.today() 向前找第一个非空池就把请求日期写成 eff，
+    盘前构建把昨日池标成今日。现走 app.tradedate.resolve_pool：
+    CST 工作日 ≥09:25 才预期今日；请求池与上一交易日池代码集/封板
+    时间相同判定旧池冒充、eff 回退标 stale；回验不到标
+    verified=False。返回 (pools|None, eff_iso|None, meta)。
+    fetch_fn(ds_str)->pools|None 可注入（测试构造昨池冒充场景）。
+    """
+    fetch = fetch_fn or (lambda ds: _ak_pools(ds) or _push2ex_pools(ds))
+    pools, eff_d, meta = resolve_pool(
+        lambda d: fetch(d.strftime("%Y%m%d")),
+        lambda p: p.get("zt") or [],
+        now=now)
+    return pools, (eff_d.isoformat() if eff_d else None), meta
 
 
 def _tencent_chg(codes: list[str]) -> dict[str, float]:
@@ -804,9 +816,19 @@ def _lhb_net(eff_iso: str, missing: list[str]) -> dict | None:
         try:
             df = ak.stock_lhb_detail_em(start_date=ds, end_date=ds)
             if df is not None and len(df):
+                # 日期以源内「上榜日」为准，不贴请求日期（防旧榜冒充）
+                real_d = d
+                if "上榜日" in df.columns:
+                    days_in = [str(x)[:10] for x in df["上榜日"]
+                               if str(x)[:10] > "2000-01-01"]
+                    if days_in:
+                        real_d = date.fromisoformat(max(days_in))
+                        df = df[[str(x)[:10] == real_d.isoformat()
+                                 for x in df["上榜日"]]]
                 net = float(df["龙虎榜净买额"].sum()) / 1e8
-                return {"date": d.isoformat(), "net_yi": _r2(net),
+                return {"date": real_d.isoformat(), "net_yi": _r2(net),
                         "n_stocks": int(len(df)),
+                        "stale": real_d.isoformat() < eff_iso,
                         "source": "AKShare 东财龙虎榜明细汇总"}
         except Exception:  # noqa: BLE001
             continue
@@ -886,26 +908,42 @@ def _cond_returns(hist_days: list[dict]) -> dict:
 
 # ---------------------------------------------------------------- 总装
 def build_mood_doc(prev_doc: dict | None = None,
-                   new_high: dict | None = None) -> dict:
+                   new_high: dict | None = None,
+                   now: datetime | None = None,
+                   pool_fetch=None) -> dict:
     """组装 mood.json 文档。prev_doc 为线上上一版（历史合并用），
     new_high 为调用方自个股 K 线算出的创新高占比
-    {ratio, hits, total, window}。任何子项失败只丢该项并记 missing。"""
+    {ratio, hits, total, window}。任何子项失败只丢该项并记 missing。
+
+    日期守卫（2026-12-22）：eff 经预期交易日闸门+池内容回验；
+    history 只在 eff==预期交易日且 verified 时写入该日条目，
+    stale/未回验只展示并明示、不落盘冒充；上一版 history 中
+    日期 > 预期交易日的条目（旧冒充残留，如盘前把昨日池写成
+    今日）直接剔除并记 missing。
+    """
     t0 = time.time()
     missing: list[str] = []
-    pools, eff_iso = _find_pools()
-    now_str = datetime.now(_TZ).strftime("%Y-%m-%d %H:%M")
+    pools, eff_iso, meta = _find_pools(now=now, fetch_fn=pool_fetch)
+    now_str = now_cst(now).strftime("%Y-%m-%d %H:%M")
     if not pools or not eff_iso:
         return {"available": False, "generated_at": now_str,
+                "date": None, "expected_date": meta.get("expected_date"),
+                "stale": True, "verified": False,
+                "stale_note": meta.get("note", ""),
                 "note": "涨停池四池均未取到，本轮情绪数据缺失",
-                "missing": ["四池"]}
+                "missing": ["四池", meta.get("note", "")]}
 
     prev_days: list[dict] = []
     prev_last: dict | None = None
     if prev_doc:
         prev_days = list(((prev_doc.get("history") or {})
                           .get("days")) or [])
-        if prev_days:
-            prev_last = prev_days[-1]
+        # 昨日炸板名单只认 eff 之前最近一日；同日/未来条目（旧冒充
+        # 残留）不得冒充「昨日」。
+        earlier = [d for d in prev_days
+                   if d.get("date") and d["date"] < eff_iso]
+        if earlier:
+            prev_last = earlier[-1]
 
     thermo = _build_thermo(pools, eff_iso, prev_last, missing)
     margin_series = _margin_series(date.fromisoformat(eff_iso))
@@ -925,14 +963,32 @@ def build_mood_doc(prev_doc: dict | None = None,
         "nh_ratio": new_high.get("ratio") if new_high else None,
         "zb_codes": thermo.pop("zb_codes_today"),
     }
+    exp_iso = meta.get("expected_date") or eff_iso
     by_date = {d["date"]: d for d in prev_days if d.get("date")}
+    # 剔除旧冒充残留：日期晚于预期交易日的条目不可能是真数据
+    # （如 12-22 盘前把 12-21 池写成 12-22 条目），留着会污染分位。
+    purged = sorted(k for k in by_date if k > exp_iso)
+    for k in purged:
+        by_date.pop(k, None)
+    if purged:
+        missing.append(f"history 剔除未来日期条目 {'/'.join(purged)}"
+                       "（旧版日期冒充残留）")
     # ERP 种子（官方近 20 日真实值）补进历史 erp 字段
     erp_seed = valuation.pop("erp_seed", []) or []
     for r in erp_seed:
         ent = by_date.get(r["date"])
         if ent is not None and ent.get("erp") is None:
             ent["erp"] = r["erp"]
-    by_date[eff_iso] = today_entry
+    # history 写入守卫：eff 未过回验或不是预期交易日，不写该日条目
+    history_written = bool(meta.get("verified")) and eff_iso == exp_iso
+    if history_written:
+        by_date[eff_iso] = today_entry
+    else:
+        thermo.pop("zb_codes_today", None)
+        missing.append(
+            f"history 未写入 {eff_iso} 条目（stale={meta.get('stale')}，"
+            f"verified={meta.get('verified')}，预期交易日 {exp_iso}）："
+            f"{meta.get('note', '')}")
     days = [by_date[k] for k in sorted(by_date)][-750:]
     for d in days[:-1]:
         d.pop("zb_codes", None)
@@ -952,11 +1008,20 @@ def build_mood_doc(prev_doc: dict | None = None,
     valuation["erp_orbit"] = _erp_orbit(
         [{"date": k, "erp": erp_by_date[k]} for k in sorted(erp_by_date)])
 
+    thermo["expected_date"] = exp_iso
+    thermo["stale"] = meta.get("stale", True)
+    thermo["verified"] = meta.get("verified", False)
+    thermo["stale_note"] = meta.get("note", "")
     cond = _cond_returns(days)
     return {
         "available": True,
         "generated_at": now_str,
         "date": eff_iso,
+        "expected_date": exp_iso,
+        "stale": meta.get("stale", True),
+        "verified": meta.get("verified", False),
+        "stale_note": meta.get("note", ""),
+        "history_written": history_written,
         "elapsed_s": round(time.time() - t0, 1),
         "thermo": thermo,
         "valuation": {k: v for k, v in valuation.items()

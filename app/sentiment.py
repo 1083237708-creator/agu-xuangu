@@ -39,10 +39,12 @@ from __future__ import annotations
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from zoneinfo import ZoneInfo
 
 _TZ = ZoneInfo("Asia/Shanghai")
+
+from .tradedate import resolve_pool  # noqa: E402
 
 import requests
 
@@ -112,9 +114,28 @@ def _fetch_pool(kind: str, date_str: str) -> tuple[list[dict], int | None]:
 
 
 def fetch_pools(date_str: str) -> dict:
-    """四池一次拉齐：{zt/zb/dt/prev: {"rows": [...], "tc": int|None}}。"""
+    """四池一次拉齐：{zt/zb/dt/prev: {"rows": [...], "tc": int|None}}。
+
+    原始未回验接口：东财在盘前/节假日按「今日」请求会返回上一交易日
+    池内容，返回内容不保证属于 date_str。凡要把日期写进产物/判定，
+    必须走 fetch_pools_verified（预期交易日闸门+池内容回验，
+    2026-12-22「昨池标今日」事故后定版），不得直接贴请求日期。
+    """
     return {k: {"rows": r, "tc": tc}
             for k, (r, tc) in ((k, _fetch_pool(k, date_str)) for k in _POOL_EPS)}
+
+
+def fetch_pools_verified(now: datetime | None = None, fetch_fn=None):
+    """回验版取池：返回 (pools|None, eff_date|None, meta)。
+
+    meta 含 expected_date/stale/verified/note（见 app.tradedate）。
+    fetch_fn(date_str)->pools 可注入（测试构造昨池冒充场景）。
+    """
+    fetch = fetch_fn or fetch_pools
+    return resolve_pool(
+        lambda d: fetch(d.strftime("%Y%m%d")),
+        lambda p: (p.get("zt") or {}).get("rows") or [],
+        now=now)
 
 
 def _interp(x, table):
@@ -198,18 +219,20 @@ def _breadth_tencent() -> dict | None:
             "source": "腾讯批量行情"}
 
 
-def compute_sentiment() -> dict:
-    """实算一遍情绪（不走缓存）。交易日口径：从今天起向前找最近有涨停池数据的日期。"""
-    pools, eff_date = None, None
-    for back in range(0, 6):
-        d = (date.today() - timedelta(days=back)).strftime("%Y%m%d")
-        p = fetch_pools(d)
-        if p["zt"]["tc"]:
-            pools, eff_date = p, d
-            break
-        if back == 0:
-            pools, eff_date = p, d  # 今天四池全空（休市/源故障）先保留，靠广度兜底
-    assert pools is not None and eff_date is not None
+def compute_sentiment(now: datetime | None = None, fetch_fn=None,
+                      breadth_fn=None) -> dict:
+    """实算一遍情绪（不走缓存）。
+
+    交易日口径（2026-12-22 定版）：预期交易日闸门（CST 工作日
+    ≥09:25 才算今日）+ 池内容回验（与上一交易日池代码集/封板
+    时间相同判定旧池冒充、eff 回退标 stale）。四池全取不到时
+    date=None 标缺失、靠广度兜底计分，绝不把空池标成今日。
+    评分/phase 口径不变，只修日期归属。
+    """
+    pools, eff_d, meta = fetch_pools_verified(now=now, fetch_fn=fetch_fn)
+    if pools is None:
+        pools = {k: {"rows": [], "tc": None} for k in _POOL_EPS}
+    eff_date = eff_d.isoformat() if eff_d else None
     mb = _mainboard_set()
     ev: list[str] = []
     missing: list[str] = []
@@ -240,7 +263,8 @@ def compute_sentiment() -> dict:
         if prev_codes:
             promote = round(len(prev_codes & zt_codes) / len(prev_codes) * 100, 1)
 
-    breadth = _breadth_full() or _breadth_tencent()
+    breadth = breadth_fn() if breadth_fn else (_breadth_full()
+                                               or _breadth_tencent())
     up_ratio = breadth["up_ratio"] if breadth else None
 
     def sub(val, table, full, label):
@@ -305,9 +329,15 @@ def compute_sentiment() -> dict:
               if breadth else "涨跌广度缺失（全市场快照与腾讯兜底均失败）")
     if missing:
         ev.append(f"缺失项按中性计分：{'、'.join(missing)}")
+    if meta.get("note"):
+        ev.append(f"数据日回验：{meta['note']}")
 
     return {
-        "date": f"{eff_date[:4]}-{eff_date[4:6]}-{eff_date[6:]}",
+        "date": eff_date,
+        "expected_date": meta.get("expected_date"),
+        "stale": meta.get("stale", True),
+        "verified": meta.get("verified", False),
+        "stale_note": meta.get("note", ""),
         "score": score, "phase": phase, "posture": POSTURES[phase],
         "metrics": {"limit_up": zt_n, "limit_up_mainboard": zt_mb, "limit_down": dt_n,
                     "broken": zb_n, "broken_rate": round(zb_rate, 1) if zb_rate is not None else None,
@@ -331,7 +361,9 @@ def get_sentiment(force: bool = False) -> dict:
     try:
         out = compute_sentiment()
     except Exception as e:  # noqa: BLE001
-        return {"date": None, "score": None, "phase": None,
+        return {"date": None, "expected_date": None, "stale": True,
+                "verified": False, "stale_note": "情绪计算失败，日期缺失",
+                "score": None, "phase": None,
                 "posture": "情绪数据缺失：本项拉取失败，不做情绪调节",
                 "metrics": {}, "evidence": [f"情绪计算失败：{str(e)[:100]}"],
                 "generated_at": datetime.now(_TZ).strftime("%Y-%m-%d %H:%M"),

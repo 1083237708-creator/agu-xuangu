@@ -7,9 +7,11 @@
 拿到 sz_history 再往后 append。
 
 兜底规则：某模块本轮失败而上一版该模块是好的 → 沿用上一版该模块
-（generated_at 仍标本轮时间，模块内 date/period 是它自己的数据期，
-页面据此如实显示）；三模块全失败且无旧版可用 → 不写文件、正常退出，
-绝不拿空数据冒充。
+并标 kept_from_prev/stale（模块内 date/period 是它自己的数据期）；
+顶层 generated_at 只代表本轮构建，三模块全沿用时保留上一版
+generated_at、另记 checked_at，绝不刷新顶层时间冒充数据更新；
+三模块全失败且无旧版可用 → 不写文件、正常退出，绝不拿空数据冒充。
+（2026-12-22「旧数据不许冒充今日」定版）
 """
 from __future__ import annotations
 
@@ -71,15 +73,34 @@ def build(out_dir: str) -> dict | None:
             new = doc.get(m) or {}
             old = prev.get(m) or {}
             if not new.get("source_ok") and old.get("source_ok"):
+                old = dict(old)
+                old["kept_from_prev"] = True
+                old["stale"] = True
+                old["stale_note"] = (
+                    f"本轮构建失败，沿用上一版（数据日 "
+                    f"{old.get('date') or old.get('period') or '未知'}，"
+                    "非本轮更新）")
                 doc[m] = old
                 kept.append(m)
     if not any((doc.get(m) or {}).get("source_ok") for m in MODULES):
         print("[warn] 国家队三模块本轮全部失败且无旧版可用，"
               "national.json 保持不动", flush=True)
         return None
-    doc["generated_at"] = datetime.now(CST).strftime("%Y-%m-%d %H:%M")
+    now_str = datetime.now(CST).strftime("%Y-%m-%d %H:%M")
+    if kept and len(kept) == len(MODULES) and prev.get("generated_at"):
+        # 全沿用：顶层时间保留上一版，只记本轮检查时间，不冒充更新
+        doc["generated_at"] = prev["generated_at"]
+        doc["checked_at"] = now_str
+    else:
+        doc["generated_at"] = now_str
     if kept:
         doc["kept_from_prev"] = kept
+    doc["stale_modules"] = [m for m in MODULES
+                            if (doc.get(m) or {}).get("stale")
+                            or not (doc.get(m) or {}).get("source_ok")]
+    doc["module_dates"] = {
+        m: (doc.get(m) or {}).get("date")
+        or (doc.get(m) or {}).get("period") for m in MODULES}
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "national.json")
     with open(path, "w", encoding="utf-8") as f:

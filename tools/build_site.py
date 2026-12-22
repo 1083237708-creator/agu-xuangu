@@ -213,15 +213,12 @@ def _expected_trade_date(now: datetime | None = None) -> date:
     行情日期 ≠ 预期日期时不合成、标 stale，日期以真实数据为准。
     注意：必须按 Asia/Shanghai 判断（本机/Actions 均为 UTC，本地时间会
     把盘后误判成未开盘——2026-12-02 子集实测抓到的 bug）。
+    2026-12-22 起委托 app.tradedate.expected_trade_date，mood/
+    sentiment/intraday/sector 与本站共用同一闸门，不再各写一份。
     """
-    now = now or datetime.now(CST).replace(tzinfo=None)
-    d = now.date()
-    if d.weekday() < 5 and (now.hour * 60 + now.minute) >= 9 * 60 + 25:
-        return d
-    d -= timedelta(days=1)
-    while d.weekday() >= 5:
-        d -= timedelta(days=1)
-    return d
+    from app.tradedate import expected_trade_date
+
+    return expected_trade_date(now)
 
 
 def _freshness_guard(symbol: str, data_mod) -> dict:
@@ -888,7 +885,7 @@ def _fetch_announcements(want: set[str]):
     """
     import akshare as ak
 
-    today = date.today()
+    today = datetime.now(CST).date()  # CST，禁止 date.today() 裸用
     by_code: dict[str, list[dict]] = {}
     latest: str | None = None
     for back in range(ANN_DAYS):
