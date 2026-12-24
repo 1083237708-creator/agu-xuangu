@@ -1,1 +1,1 @@
-retrigger target=2026-12-23 at=2026-12-23T15:51:59.009042+08:00
+retrigger target=2026-12-24 at=2026-12-24T10:14:24+08:00 manual-rerun-shard-failed
