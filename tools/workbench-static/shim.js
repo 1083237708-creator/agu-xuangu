@@ -101,7 +101,7 @@
         if (bv == null) return -1;
         return (sort === "changeAsc" || sort === "per" || sort === "pb") ? av - bv : bv - av;
       });
-      return { tradeDate: u.tradeDate, total: total, rows: rows.slice(0, args.limit || 60) };
+      return { tradeDate: u.tradeDate, scoreDate: u.scoreDate || null, scoredCount: u.scoredCount || 0, total: total, rows: rows.slice(0, args.limit || 60) };
     });
   }
 
