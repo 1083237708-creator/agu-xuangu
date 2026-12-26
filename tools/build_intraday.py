@@ -830,25 +830,7 @@ def main() -> None:
     write_snapshot(snap, path)
     print(f"[done] intraday.json → {path}（封单榜 {len(snap['seal_top'])} 条，"
           f"盘口异动 {len(snap['order_alerts'])} 条）", flush=True)
-    # —— ETF 专栏增补（v5）：复用本合并部署通道刷新 etf.json——只刷新行情，
-    #    迷你走势与详情清单沿用上一版（prev）。构建失败时不写文件、保留
-    #    上一版 etf.json，且不影响快照本身的成功退出。 ——
-    try:
-        import build_etf as be
-
-        prev_etf = None
-        epath = os.path.join(args.out, "etf.json")
-        if os.path.exists(epath):
-            try:
-                with open(epath, encoding="utf-8") as f:
-                    prev_etf = json.load(f)
-            except Exception:  # noqa: BLE001
-                prev_etf = None
-        be.build_etf(args.out, with_sparks=False, prev=prev_etf)
-        print("[done] etf.json 已随盘中通道刷新（行情口径）", flush=True)
-    except Exception as e:  # noqa: BLE001
-        print(f"[warn] ETF 刷新失败，保留上一版 etf.json：{str(e)[:100]}",
-              flush=True)
+    # ETF 专栏已取消（2026-12-26）：盘中通道不再刷新 etf.json。
     # —— 分时/分钟图刷新（v6）：复用本合并部署通道，覆盖与日构建一致
     #    （评分 Top100 读基底 index.json ∪ 本快照成交额 Top50），写 tf/。
     #    失败只跳过本轮 tf，不影响快照成功退出。 ——

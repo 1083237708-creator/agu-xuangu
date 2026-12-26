@@ -353,7 +353,6 @@
       <div id="sres"><p class="muted">全市场主板非 ST 共 <span id="total_n"></span> 只<span id="xtotal_n"></span>，输入即搜，点任意一只看综合分析。</p></div>
     </div>
   </section>
-  <section class="view" id="v-etf"><p class="muted" style="padding:16px 2px">加载 ETF 数据…</p></section>
   <section class="view" id="v-news"><p class="muted" style="padding:16px 2px">加载消息…</p></section>
   <section class="view" id="v-mood"><p class="muted" style="padding:16px 2px">加载情绪数据…</p></section>
   <section class="view" id="v-nteam"><p class="muted" style="padding:16px 2px">加载国家队数据…</p></section>
@@ -366,7 +365,6 @@
 <nav>
   <button data-v="home" class="on">总览</button>
   <button data-v="quant">选股</button>
-  <button data-v="etf">ETF/LOF</button>
   <button data-v="news">消息</button>
   <button data-v="mood">情绪</button>
   <button data-v="nteam">国家队</button>
@@ -4488,7 +4486,6 @@ function switchView(v){
   if (v === "quant") switchQuant(quantSub);
   if (v === "news") loadNews();
   if (v === "zone") renderZone();
-  if (v === "etf") loadEtf(false);
   if (v === "nteam") loadNteam(false);
   if (v === "mood") loadMood(false);
   if (v === "forum") loadForum(false);
@@ -4561,7 +4558,7 @@ async function refreshAll(){
     await loadMainIndex(false);
     await Promise.allSettled([
       loadMarket(), loadIndices(), loadCats(), loadBoards(),
-      loadLhbHome(), loadNteamHome(), loadNteam(true), loadMood(true), loadForum(true), loadRef(), loadRotation(), loadExpansion(), loadEtf(true), loadLhb(true),
+      loadLhbHome(), loadNteamHome(), loadNteam(true), loadMood(true), loadForum(true), loadRef(), loadRotation(), loadExpansion(), loadLhb(true),
       loadIntra(true), loadXIntra(),
     ]);
     stratLoaded = false;

@@ -2021,22 +2021,7 @@ def main() -> None:
                 print(f"[warn] 专区派生快照失败（不中断）：{str(e)[:100]}",
                       flush=True)
 
-    # —— ETF 专栏（v5）：全量清单（新浪，实测 1744 只）+ 腾讯行情 + 全量
-    #    近 60 日迷你走势 + 成交额 Top 30 详情（etfdata/）。与个股站同仓同
-    #    部署；失败不中断建站（页面显示缺失），盘中通道负责行情保鲜与
-    #    失败保留上一版。 ——
-    try:
-        sys.path.insert(0, os.path.join(ROOT, "tools"))
-        import build_etf as be
-
-        etf = be.build_etf(args.out, with_sparks=True)
-        det_codes = be.build_details(args.out, etf["rows"])
-        be.set_details(args.out, etf, det_codes)
-        print(f"[info] ETF 专栏完成：清单 {etf['total']} 只，行情覆盖 "
-              f"{etf['quoted']} 只，详情 {len(det_codes)} 只", flush=True)
-    except Exception as e:  # noqa: BLE001
-        print(f"[warn] ETF 专栏构建失败（不中断，页面显示缺失）："
-              f"{str(e)[:120]}", flush=True)
+    # ETF 专栏已取消（2026-12-26 用户令基本不玩）：停建 etf.json/etfdata。
 
     # —— 分时/分钟图种子（v6）：覆盖 综合评分 Top100 ∪ 成交额 Top50，
     #    写 tf/<代码>.json；盘中通道按同一覆盖刷新。失败不中断。 ——
