@@ -77,6 +77,14 @@ def main() -> int:
             if os.path.isdir(dst):
                 shutil.rmtree(dst)
             shutil.copytree(src, dst)
+    # ETF 专栏已取消（2026-12-26）：底站残留 etf.json/etfdata 一并删，
+    # 不让旧数据包继续挂在公开站上（国家队份额 national.json 不动）。
+    etf_json = os.path.join(site, "etf.json")
+    if os.path.isfile(etf_json):
+        os.remove(etf_json)
+    etfdata = os.path.join(site, "etfdata")
+    if os.path.isdir(etfdata):
+        shutil.rmtree(etfdata)
     scrubbed = scrub_site(site)
     n = sum(len(files) for _, _, files in os.walk(os.path.join(site, "snapshot")))
     print(f"[info] workbench-static overlay applied: snapshot files={n}, "
