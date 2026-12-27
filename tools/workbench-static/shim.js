@@ -53,7 +53,7 @@
   var emptyDetail = function (period) {
     return { found: false, period: period || "day", barsSource: "site", barsPending: false,
       noAnalysis: true, perf: { egressUsed: 0, egressLimit: 0, elapsedMs: 0, winner: null },
-      quote: null, bars: [], indicators: null, chips: null };
+      quote: null, bars: [], indicators: null, chips: null, tradeDate: TRADE_DATE };
   };
 
   function fallback(action, args) {
@@ -61,7 +61,8 @@
     switch (action) {
       case "getStockDetail": return emptyDetail(args && args.period);
       case "getStockAnalysis":
-        return { found: false, quote: null, analysis: null, aiContent: "", aiDate: null };
+        return { found: false, quote: null, analysis: null, aiContent: "", aiDate: null,
+          barLastDate: null, tradeDate: TRADE_DATE, degraded: true };
       case "getMinuteChart":
         return { found: false, date: null, prevClose: null, source: null, elapsedMs: null, points: [] };
       case "getFiveDayChart":
@@ -72,9 +73,18 @@
       case "getDebate":
         return { doc: null, tradeDate: null, createdAt: null };
       case "getLhbStock":
-        return { code: code, hasData: false, latestPower: null, listCount: 0, lastDate: null,
+        return { code: code, hasData: false, verifiedEmpty: false,
+          checkedAt: new Date().toISOString(), source: "公开静态版未预计算",
+          backupChecked: false, recordsShown: 0,
+          latestPower: null, listCount: 0, lastDate: null,
           totalNetYi: 0, records: [], seatsTop: [], seatsBottom: [],
-          note: "公开静态版未预计算该股席位累计（仅 Top 名单预快照）",
+          note: "公开静态版未预计算该股席位累计（未核实，不能据此判断未上榜；工作台内双源核查）",
+          fetchedAt: new Date().toISOString(), stale: true };
+      case "getStockFundamentals":
+        return { code: code, hasData: false, isFund: false, valuation: null,
+          finance: null, holders: null, north: null, concepts: [],
+          missing: ["估值", "财报杜邦", "股东户数", "概念板块"], partial: true,
+          note: "公开静态版未预计算基本面（工作台内东财真数据）",
           fetchedAt: new Date().toISOString(), stale: true };
       case "getLiveQuotes":
         return { asOf: new Date().toISOString(), quoteStamp: null, quotes: [], indices: [] };
@@ -283,7 +293,7 @@
         indicators: { ma1: s.close, ma5: last(k.ma5), ma10: last(k.ma10), ma20: last(k.ma20),
           ma30: null, ma60: last(k.ma60), volRatio: null, macdDif: null, macdDea: null,
           macdHist: null, streak: 0, tags: [] },
-        chips: chips };
+        chips: chips, tradeDate: TRADE_DATE };
     });
   }
   function siteAnalysis(code, baked) {
@@ -350,8 +360,11 @@
           target2: (s.dec && s.dec.plan && s.dec.plan.t2) || s.lvl.target,
           positionNote: (s.dec && s.dec.trg) || "" },
       };
+      var barLast = k.fd && k.fd.length ? k.fd[k.fd.length - 1] : null;
       return { found: true, quote: (baked && baked.quote) || siteQuote(s), analysis: a,
-        aiContent: (baked && baked.aiContent) || "", aiDate: (baked && baked.aiDate) || null };
+        aiContent: (baked && baked.aiContent) || "", aiDate: (baked && baked.aiDate) || null,
+        barLastDate: barLast, tradeDate: TRADE_DATE,
+        degraded: !barLast || barLast < TRADE_DATE };
     });
   }
   function sitePlan(code, baked) {
@@ -360,6 +373,9 @@
         var s = r[0], t = JSON.parse(JSON.stringify(r[1])), tp = s.tplan;
         if (!tp || !tp.available) return baked || t;
         t.found = true;
+        t.tradeDate = TRADE_DATE;
+        t.barLastDate = t.barLastDate || null;
+        t.degraded = !!t.degraded;
         t.tradePlan = Object.assign({}, t.tradePlan, { available: true,
           anchorType: tp.anchor ? "big-yang" : "none", fallbackLabel: null,
           rule: tp.rule || "", note: tp.note || "", missing: null, price: tp.price,
