@@ -56,7 +56,7 @@
         }
       }
     </style>
-  <link rel="stylesheet" crossorigin href="./assets/index-3aqzpjnr.css"><script type="module" crossorigin src="./assets/index-q2m7xks0.js"></script><script>
+  <link rel="stylesheet" crossorigin href="./assets/index-3aqzpjnr.css"><script type="module" crossorigin src="./assets/index-vfb14k32.js"></script><script>
 /* 公开静态版 shim（2026-12-18 一期）：工作台 client bundle 原样发布，
  * api.* 的 POST ./actions 在浏览器内改读 snapshot/ 快照 JSON。
  * 实时价/分时/五日/K线/五档仍走 bundle 自带浏览器直连（market-direct + 腾讯 qt）。
@@ -64,7 +64,7 @@
  * 论坛持仓：脱敏不公开（空档 + 说明）。
  * 未预计算个股：标缺失（found:false），直连 K 线/报价仍可用。 */
 (function () {
-  var SNAP_AT = "2026-12-28 09:55";
+  var SNAP_AT = "2026-12-25 18:45";
   var TRADE_DATE = "2026-12-25";
   var READONLY = "公开静态版只读：展示 " + SNAP_AT + " 快照存档，AI/现算未运行";
   var origFetch = window.fetch.bind(window);
@@ -112,7 +112,7 @@
   var emptyDetail = function (period) {
     return { found: false, period: period || "day", barsSource: "site", barsPending: false,
       noAnalysis: true, perf: { egressUsed: 0, egressLimit: 0, elapsedMs: 0, winner: null },
-      quote: null, bars: [], indicators: null, chips: null, tradeDate: TRADE_DATE };
+      quote: null, bars: [], indicators: null, chips: null };
   };
 
   function fallback(action, args) {
@@ -120,8 +120,7 @@
     switch (action) {
       case "getStockDetail": return emptyDetail(args && args.period);
       case "getStockAnalysis":
-        return { found: false, quote: null, analysis: null, aiContent: "", aiDate: null,
-          barLastDate: null, tradeDate: TRADE_DATE, degraded: true };
+        return { found: false, quote: null, analysis: null, aiContent: "", aiDate: null };
       case "getMinuteChart":
         return { found: false, date: null, prevClose: null, source: null, elapsedMs: null, points: [] };
       case "getFiveDayChart":
@@ -132,18 +131,9 @@
       case "getDebate":
         return { doc: null, tradeDate: null, createdAt: null };
       case "getLhbStock":
-        return { code: code, hasData: false, verifiedEmpty: false,
-          checkedAt: new Date().toISOString(), source: "公开静态版未预计算",
-          backupChecked: false, recordsShown: 0,
-          latestPower: null, listCount: 0, lastDate: null,
+        return { code: code, hasData: false, latestPower: null, listCount: 0, lastDate: null,
           totalNetYi: 0, records: [], seatsTop: [], seatsBottom: [],
-          note: "公开静态版未预计算该股席位累计（未核实，不能据此判断未上榜；工作台内双源核查）",
-          fetchedAt: new Date().toISOString(), stale: true };
-      case "getStockFundamentals":
-        return { code: code, hasData: false, isFund: false, valuation: null,
-          finance: null, holders: null, north: null, concepts: [],
-          missing: ["估值", "财报杜邦", "股东户数", "概念板块"], partial: true,
-          note: "公开静态版未预计算基本面（工作台内东财真数据）",
+          note: "公开静态版未预计算该股席位累计（仅 Top 名单预快照）",
           fetchedAt: new Date().toISOString(), stale: true };
       case "getLiveQuotes":
         return { asOf: new Date().toISOString(), quoteStamp: null, quotes: [], indices: [] };
@@ -170,7 +160,7 @@
         if (bv == null) return -1;
         return (sort === "changeAsc" || sort === "per" || sort === "pb") ? av - bv : bv - av;
       });
-      return { tradeDate: u.tradeDate, scoreDate: u.scoreDate || null, scoredCount: u.scoredCount || 0, total: total, rows: rows.slice(0, args.limit || 60) };
+      return { tradeDate: u.tradeDate, total: total, rows: rows.slice(0, args.limit || 60) };
     });
   }
 
@@ -352,7 +342,7 @@
         indicators: { ma1: s.close, ma5: last(k.ma5), ma10: last(k.ma10), ma20: last(k.ma20),
           ma30: null, ma60: last(k.ma60), volRatio: null, macdDif: null, macdDea: null,
           macdHist: null, streak: 0, tags: [] },
-        chips: chips, tradeDate: TRADE_DATE };
+        chips: chips };
     });
   }
   function siteAnalysis(code, baked) {
@@ -419,11 +409,8 @@
           target2: (s.dec && s.dec.plan && s.dec.plan.t2) || s.lvl.target,
           positionNote: (s.dec && s.dec.trg) || "" },
       };
-      var barLast = k.fd && k.fd.length ? k.fd[k.fd.length - 1] : null;
       return { found: true, quote: (baked && baked.quote) || siteQuote(s), analysis: a,
-        aiContent: (baked && baked.aiContent) || "", aiDate: (baked && baked.aiDate) || null,
-        barLastDate: barLast, tradeDate: TRADE_DATE,
-        degraded: !barLast || barLast < TRADE_DATE };
+        aiContent: (baked && baked.aiContent) || "", aiDate: (baked && baked.aiDate) || null };
     });
   }
   function sitePlan(code, baked) {
@@ -432,9 +419,6 @@
         var s = r[0], t = JSON.parse(JSON.stringify(r[1])), tp = s.tplan;
         if (!tp || !tp.available) return baked || t;
         t.found = true;
-        t.tradeDate = TRADE_DATE;
-        t.barLastDate = t.barLastDate || null;
-        t.degraded = !!t.degraded;
         t.tradePlan = Object.assign({}, t.tradePlan, { available: true,
           anchorType: tp.anchor ? "big-yang" : "none", fallbackLabel: null,
           rule: tp.rule || "", note: tp.note || "", missing: null, price: tp.price,
