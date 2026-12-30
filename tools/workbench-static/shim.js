@@ -457,7 +457,7 @@
     var el = document.createElement("div");
     el.id = "wb-static-badge";
     el.textContent = "公开静态版 · 快照 " + SNAP_AT + " · AI只读存档 · 论坛持仓已脱敏";
-    el.style.cssText = "position:fixed;right:8px;bottom:8px;z-index:99999;" +
+    el.style.cssText = "position:fixed;right:8px;bottom:calc(env(safe-area-inset-bottom, 0px) + 96px);z-index:99999;" +
       "background:rgba(20,24,28,.82);color:#e8edf0;font-size:11px;line-height:1;" +
       "padding:5px 8px;border-radius:999px;pointer-events:none;" +
       "font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif";
