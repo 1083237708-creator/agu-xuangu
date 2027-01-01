@@ -200,7 +200,7 @@
       case "refreshForumAll":
         return Promise.resolve({ holdings: { ok: false, error: "公开版脱敏不公开" },
           lhb: { ok: false, error: READONLY }, board: { ok: false, error: READONLY },
-          seats: { ok: false, error: READONLY } });
+          seats: { ok: false, error: READONLY }, jiuyan: { ok: false, error: READONLY } });
       case "refreshForumLhb": case "refreshForumHoldings":
         return Promise.resolve({ ok: false, error: READONLY });
       case "aiAnalyzeStock":
@@ -217,7 +217,10 @@
               disagreements: [], verify: [], summary: READONLY + "（多席研判只读存档，该股无存档）" } };
           });
       case "runAcceptanceCheck":
-        return loadSnap("getAcceptance", {});
+        // 只读存档不是刚跑的验收：带 ok:false 标清，不冒充本次通过。
+        return loadSnap("getAcceptance", {}).then(function (d) {
+          return Object.assign({}, d, { ok: false, error: READONLY });
+        });
       case "bootstrapSeed":
         return Promise.resolve({ ok: false, error: READONLY });
       default:
