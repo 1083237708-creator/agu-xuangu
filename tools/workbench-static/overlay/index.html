@@ -56,7 +56,7 @@
         }
       }
     </style>
-  <link rel="stylesheet" crossorigin href="./assets/index-yfx5hxay.css"><script type="module" crossorigin src="./assets/index-3rmcp42m.js"></script><script>
+  <link rel="stylesheet" crossorigin href="./assets/index-5kx2wkfc.css"><script type="module" crossorigin src="./assets/index-tc4qbjm3.js"></script><script>
 /* 公开静态版 shim（2026-12-18 一期）：工作台 client bundle 原样发布，
  * api.* 的 POST ./actions 在浏览器内改读 snapshot/ 快照 JSON。
  * 实时价/分时/五日/K线/五档仍走 bundle 自带浏览器直连（market-direct + 腾讯 qt）。
@@ -234,18 +234,13 @@
   function mutation(action, args) {
     switch (action) {
       case "refreshSnapshot":
-        return Promise.resolve({ ok: false, error: READONLY, tradeDate: TRADE_DATE, stockCount: 0 });
+        return Promise.reject(new Error(READONLY));
       case "refreshData":
-        return Promise.resolve({ ok: false, error: READONLY, tradeDate: TRADE_DATE, stockCount: 0, newsCount: 0,
-          zoneCount: 0, zoneTradeDate: TRADE_DATE, zoneError: null, quantCount: 0,
-          quantTradeDate: TRADE_DATE, quantError: null, zoneScoreCount: 0,
-          zoneScoreTradeDate: TRADE_DATE, zoneScoreError: null, moodTradeDate: null,
-          moodError: null, nationalTradeDate: null, nationalError: null });
+        return Promise.reject(new Error(READONLY));
       case "runQuantScreen":
-        return Promise.resolve({ ok: false, error: READONLY, tradeDate: TRADE_DATE, count: 0, degraded: true,
-          skipped: 0, note: READONLY + "；现算选股已禁用" });
+        return Promise.reject(new Error(READONLY));
       case "refreshZoneScreen":
-        return Promise.resolve({ ok: false, error: READONLY, tradeDate: TRADE_DATE, count: 0, note: READONLY });
+        return Promise.reject(new Error(READONLY));
       case "refreshForumAll":
         return Promise.resolve({ holdings: { ok: false, error: "公开版脱敏不公开" },
           lhb: { ok: false, error: READONLY }, board: { ok: false, error: READONLY },
@@ -253,9 +248,9 @@
       case "refreshForumLhb": case "refreshForumHoldings":
         return Promise.resolve({ ok: false, error: READONLY });
       case "aiAnalyzeStock":
-        return Promise.resolve({ ok: false, error: READONLY, content: READONLY + "（AI 研判未运行，只读存档）" });
+        return Promise.reject(new Error(READONLY));
       case "generateAiReview":
-        return Promise.resolve({ ok: false, error: READONLY, tradeDate: TRADE_DATE, content: READONLY + "（AI 复盘未运行，只读存档）" });
+        return Promise.reject(new Error(READONLY));
       case "runDebate":
         return loadSnap("getDebate", { code: args.code }).catch(function () { return { doc: null }; })
           .then(function (d) {
@@ -268,7 +263,7 @@
       case "runAcceptanceCheck":
         return loadSnap("getAcceptance", {});
       case "bootstrapSeed":
-        return Promise.resolve({ ok: false, error: READONLY });
+        return Promise.reject(new Error(READONLY));
       default:
         return null;
     }
