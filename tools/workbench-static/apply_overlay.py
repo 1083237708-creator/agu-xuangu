@@ -4,7 +4,8 @@
 shim（api 改读 snapshot/ 快照 JSON）；数据 JSON 路径不变
 （data/、index.json 等照旧生成，工作台反向同步依赖）。
 所有部署工作流在 upload-pages-artifact 前调用本脚本；
-overlay 缺失时只警告不失败，避免拖垮数据部署。
+overlay/snapshot 缺失或为空=真错误退出1(2027-01-01改:假成功
+会让旧站冒充新版发布,推送/部署失败必须报错不许报成功)。
 
 用法：python tools/workbench-static/apply_overlay.py [site_dir]
 """
@@ -65,8 +66,12 @@ def scrub_site(site: str) -> int:
 def main() -> int:
     site = sys.argv[1] if len(sys.argv) > 1 else "site"
     if not os.path.isfile(os.path.join(OVERLAY, "index.html")):
-        print("[warn] workbench-static overlay missing, keep original index.html")
-        return 0
+        print("[error] workbench-static overlay missing, refuse to deploy stale site")
+        return 1
+    snap = os.path.join(OVERLAY, "snapshot")
+    if not os.path.isdir(snap) or not os.listdir(snap):
+        print("[error] workbench-static snapshot missing/empty, refuse to deploy")
+        return 1
     os.makedirs(site, exist_ok=True)
     shutil.copyfile(os.path.join(OVERLAY, "index.html"),
                     os.path.join(site, "index.html"))
