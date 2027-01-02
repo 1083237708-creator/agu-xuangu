@@ -313,9 +313,10 @@
         maPatterns: [], bottomPatterns: [],
         indicators: (s.inds || []).concat(s.inds_hidden || []).map(function (i) {
           return { name: i.n, dir: i.d, note: i.txt, family: i.f || "" }; }),
-        theories: (s.th || []).map(function (t) {
+        // 西方理论已删（2026-12-29定版）：只留缠论
+        theories: (s.th || []).filter(function (t) { return t.k === "缠论"; }).map(function (t) {
           return { name: t.k, dir: t.d, note: t.txt + (t.x ? "（" + t.x + "）" : ""),
-            key: { "缠论": "chan", "江恩": "gann", "道氏": "dow", "波浪": "wave" }[t.k] || t.k }; }),
+            key: "chan" }; }),
         strategies: (s.strats || []).map(function (n) {
           return { name: n, hit: true, strength: 0, note: "站点深算命中" }; }),
         patternScore: s.score.p, techScore: s.score.t, theoryScore: s.score.th,
@@ -327,8 +328,7 @@
         structure: { zhongshu: null,
           chan: { fractals: [], bis: [], segments: [], zhongshus: [], signals: [],
             state: "", note: "公开静态版：缠论精算见站点数据口径，此处未映射" },
-          gannLevels: ((s.struct && s.struct.ladder) || []).map(function (x) { return x.v; }),
-          gannPos: 0.5, hi60: hi(k.h, 60), lo60: lo(k.l, 60), hi20: hi(k.h, 20), lo20: lo(k.l, 20),
+          gannLevels: [], gannPos: 0, hi60: hi(k.h, 60), lo60: lo(k.l, 60), hi20: hi(k.h, 20), lo20: lo(k.l, 20),
           pivots: ((s.struct && s.struct.swings) || []).map(function (w) {
             return { date: w.d, price: w.p, kind: w.t }; }),
           pos250: (s.stg && s.stg.f && s.stg.f.pos250) || 0 },
@@ -336,17 +336,7 @@
         stageBasis: (s.stg && s.stg.basis) || "", stageNote: "",
         tactics: (s.tc || []).map(function (n) { return { name: n, dir: 0, note: "" }; }),
         patternGroups: groups,
-        gann: { available: !!(s.ge && s.ge.ok), note: (s.ge && s.ge.note) || "",
-          dims: s.ge && s.ge.dims, counts: s.ge && s.ge.counts,
-          signals: (s.ge && s.ge.sig) || [],
-          ruleStats: ((s.ge && s.ge.stats) || []).map(function (r) {
-            return { rule: r.rule || "", name: r.name || "", note: r.note || "",
-              triggers: r.triggers || 0, win5: r.win5, avg5: r.avg5,
-              win20: r.win20, avg20: r.avg20, sampleNote: r.sample_note || r.sampleNote || "" }; }),
-          confluence: ((s.ge && s.ge.conf) || []).map(function (c) {
-            return { price: c.price, side: c.label, families: [], sources: c.sources || [],
-              strong: false }; }),
-          angles: null },
+        gann: { available: false, note: "西方理论已删除，江恩引擎不再计算" },
         strategyBacktest: { available: !!(s.ss && s.ss.length),
           exitRule: s.ss_note || "", statsNote: "本标的历史样本，不代表未来",
           strategies: (s.ss || []).map(function (r) {
